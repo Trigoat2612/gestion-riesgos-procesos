@@ -9,5 +9,6 @@ module.exports=handler(async(req,res)=>{
   if(!r.rows.length)return send(res,404,{error:'Proceso no encontrado para esa versión'});
   const p=r.rows[0];
   const v=(await db.query(detailV42,[p.codigo])).rows[0];
-  return send(res,200,{...p,v42:v||null});
+  const revision=(await db.query("SELECT ejenp_riesgos_procesos.v42_revision_detalle(id) AS ficha FROM ejenp_riesgos_procesos.v42_revision_actual WHERE codigo=$1 AND version_riesgos=$2",[p.codigo,version])).rows[0]?.ficha||null;
+  return send(res,200,{...p,v42:v||null,revision_manual:revision});
 });

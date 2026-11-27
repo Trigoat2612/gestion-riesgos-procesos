@@ -37,3 +37,7 @@ La carga inicial se realizó en Neon a partir del consolidado de riesgos V2_BPMN
 ## Verificación
 
 `npm run check` verifica sintaxis; `npm test` valida filtros, totales, agrupaciones, CSV, validación de parámetros y comportamiento HTTP. La conexión real requiere las variables privadas de Neon. No se publica información institucional mediante GitHub Pages.
+
+## Edición funcional V42
+
+El botón **Editar ficha** permite modificar la información general, objetivos, OEI, proveedores/entradas, productos/receptores, roles, riesgos, registros, referencias, equivalencias y observaciones. Guarda una revisión completa normalizada, con motivo, auditoría y control de concurrencia. Las extracciones automáticas y riesgos V2 permanecen intactos. El código visible es una denominación funcional; la PK histórica no se cambia ni se reasignan automáticamente riesgos o equivalencias. Los riesgos retirados se conservan en sus versiones anteriores; los descartados no cuentan en los KPI manuales. El acceso de consulta sigue sin token. Para habilitar escritura configure `EDITOR_PASSWORD` (mínimo 16 caracteres) y `DATABASE_WRITE_URL` en el entorno del servidor; use un rol separado con privilegios limitados (ver `db/004_permisos_editor.sql`). Nunca publique estas variables. La credencial compartida identifica al editor autorizado, no a una persona individual; para auditoría nominal se necesita identidad institucional. Las referencias editables son funcionales, no cambian el ID/hash de una fuente original. Las observaciones técnicas siguen consultables.
