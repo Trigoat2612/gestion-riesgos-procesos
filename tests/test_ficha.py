@@ -1,0 +1,33 @@
+import importlib.util
+import io
+import unittest
+import zipfile
+from pathlib import Path
+from docx import Document
+from docx.shared import Cm
+spec=importlib.util.spec_from_file_location("ficha",Path(__file__).resolve().parents[1]/"api"/"ficha.py")
+m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+class TestFicha(unittest.TestCase):
+    def test_group(self):
+        a=[{"nombre":"A","proveedores":[{"nombre":"P"},{"nombre":"Q"}]},{"nombre":"B","proveedores":[{"nombre":"Q"},{"nombre":"P"}]},{"nombre":"C","proveedores":[{"nombre":"P"}]}]
+        g=m.groups(a,"proveedores");self.assertEqual(len(g),2);self.assertEqual(g[0]["documentos"],["A","B"])
+    def test_code(self):
+        self.assertEqual(m.code("M.04.02.01.01"),"M4.2.1.1")
+        with self.assertRaises(m.Blocked):m.code("../")
+    def test_generation(self):
+        xml=b'<Package Id="model"><WorkflowProcess Id="proc"><Activities><Activity Id="a" Name="Actividad"><NodeGraphicsInfos><NodeGraphicsInfo Width="100" Height="60"><Coordinates XCoordinate="30" YCoordinate="30"/></NodeGraphicsInfo></NodeGraphicsInfos></Activity></Activities></WorkflowProcess></Package>'
+        inner=io.BytesIO()
+        with zipfile.ZipFile(inner,"w") as z:z.writestr("Diagram.xml",xml)
+        outer=io.BytesIO()
+        with zipfile.ZipFile(outer,"w") as z:z.writestr("model.diag",inner.getvalue())
+        bpm=outer.getvalue()
+        doc=Document();s=doc.sections[0];s.page_width=Cm(29.7);s.page_height=Cm(21)
+        s.header.add_table(rows=2,cols=5,width=Cm(27))
+        for rows,cols in [(3,4),(2,4),(2,1),(2,2),(3,3)]:doc.add_table(rows=rows,cols=cols)
+        doc.add_paragraph()
+        tpl=io.BytesIO();doc.save(tpl)
+        d={"codigo":"M4.2.1.1","nombre":"PROCESO DE PRUEBA","dueno":m.OWNER,"nivel":"03","tipo":"Misional","objetivo":"Verificar proceso.","objetivo_fuente":{"archivo_fuente":"fuente"},"oei":[{"codigo":"OEI.01","descripcion":m.OEI.split(": ",1)[1]}],"entradas":[{"nombre":"Entrada","proveedores":[{"nombre":"Proveedor"}]}],"productos":[{"nombre":"Producto","receptores":[{"nombre":"Receptor"}]}],"registros":[{"nombre_original":"Registro","objeto_id":"r","actividad_id":"a","evidencia":{"evidencia":True}}],"riesgos":[{"tipo":"DESEMPENO","numero":1,"enunciado":"Texto literal (art. 1)."}],"fuente":{"sha256":m.sha(bpm),"modelo_id":"model"},"modo":"fuente"}
+        word,png,svg,trace=m.generate(d,bpm,tpl.getvalue(),{})
+        self.assertEqual(Document(io.BytesIO(word)).tables[3].cell(0,1).text.splitlines()[1],"1. Texto literal (art. 1).")
+        self.assertTrue(png.startswith(b"\x89PNG"));self.assertIn(b"Actividad",svg);self.assertEqual(trace["qa"]["registros"],1)
+        with self.assertRaises(m.Blocked):m.diagram(bpm,"x","model")

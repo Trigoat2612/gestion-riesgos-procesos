@@ -1,0 +1,354 @@
+"""Adaptador web V42: composición desde la extracción persistida, no reextracción."""
+import hashlib
+import io
+import json
+import logging
+import math
+import os
+import re
+import textwrap
+import unicodedata
+import zipfile
+from copy import deepcopy
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
+from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt
+from PIL import Image, ImageDraw, ImageFont
+
+S = "ejenp_riesgos_procesos"
+OWNER = "Secretario Técnico del Equipo Técnico Institucional de Implementación de la Nueva Ley Procesal del Trabajo"
+OEI = "OEI.01: Fortalecer la celeridad de la administración de justicia del Poder Judicial en beneficio de la sociedad"
+RISK_VERSION = "V2_BPMN"
+class Blocked(Exception): pass
+
+def sha(data): return hashlib.sha256(data).hexdigest()
+def clean(value): return " ".join(str(value or "").split())
+def norm(value):
+    return re.sub(r"\s+emitid[oa]s?$", "", clean(value).casefold()).strip()
+def code(value):
+    m = re.fullmatch(r"M?\.?0*4(?:\.\d+)+", str(value or ""), re.I)
+    if not m: raise Blocked("Código de proceso no válido.")
+    return "M4" + "".join("." + str(int(x)) for x in m.group().replace("M","").replace("m","").strip(".").split(".")[1:])
+def actor_text(p):
+    name, c = clean(p.get("nombre")), clean(p.get("codigo"))
+    return name if not c or name.casefold().startswith(c.casefold()) else c+" "+name
+def groups(rows, key):
+    # V42: identidad documental y agrupación sólo por conjunto COMPLETO de actores.
+    docs = {}
+    for r in rows:
+        n = clean(r.get("nombre"))
+        if not n: raise Blocked("Entrada o producto sin denominación.")
+        g = docs.setdefault(norm(n), {"documento": n, "actores": {}})
+        for p in r.get(key, []):
+            a = actor_text(p)
+            if a: g["actores"].setdefault(clean(a).casefold(), a)
+    blocks = {}
+    for g in docs.values():
+        signature = tuple(sorted(g["actores"]))
+        b = blocks.setdefault(signature, {"documentos": [], "actores": list(g["actores"].values())})
+        b["documentos"].append(g["documento"])
+    return list(blocks.values())
+
+def celltext(cell, lines, center=False):
+    cell.text = ""
+    cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+    for i, line in enumerate(lines):
+        p = cell.paragraphs[0] if i == 0 else cell.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER if center else WD_ALIGN_PARAGRAPH.LEFT
+        pf=p.paragraph_format
+        pf.space_before=Pt(0); pf.space_after=Pt(0); pf.line_spacing=1
+        pf.keep_with_next=False; pf.keep_together=False
+        run=p.add_run(str(line)); run.font.name="Arial"; run.font.size=Pt(11)
+        run.bold=False; run.italic=False
+
+def strip_breaks(doc):
+    # La plantilla contiene separadores de ejemplo: sustituir por saltos controlados.
+    for p in list(doc.element.body):
+        if p.tag == qn("w:p"):
+            for br in p.xpath(".//w:br"):
+                if br.get(qn("w:type")) == "page": br.getparent().remove(br)
+
+def page_before(table):
+    p=OxmlElement("w:p"); pp=OxmlElement("w:pPr"); b=OxmlElement("w:pageBreakBefore")
+    pp.append(b); sp=OxmlElement("w:spacing"); sp.set(qn("w:before"),"0"); sp.set(qn("w:after"),"0"); pp.append(sp); p.append(pp)
+    # párrafo mínimo para no consumir espacio del diagrama.
+    rp=OxmlElement("w:rPr"); sz=OxmlElement("w:sz"); sz.set(qn("w:val"),"2"); rp.append(sz); pp.append(rp)
+    table._tbl.addprevious(p)
+
+def local(el): return el.tag.rsplit("}",1)[-1]
+def descendants(el, tag): return [x for x in el.iter() if local(x)==tag]
+def first(el, tag): return next(iter(descendants(el,tag)),None)
+def direct(el,tag): return [x for x in el if local(x)==tag]
+def num(el,k,default=0):
+    try: v=float(el.get(k,default)); return v if math.isfinite(v) else default
+    except (TypeError,ValueError): return default
+def graphic(el,tag):
+    # No tomar la geometría de un carril como si perteneciera al pool.
+    wrapper=next(iter(direct(el,tag+"s")),None)
+    return next(iter(wrapper),None) if wrapper is not None else None
+def coords(g):
+    return [(num(p,"XCoordinate"),num(p,"YCoordinate")) for p in direct(g,"Coordinates")]
+def shape(el):
+    g=graphic(el,"NodeGraphicsInfo")
+    if g is None or not coords(g): return None
+    x,y=coords(g)[0]; w,h=num(g,"Width",120),num(g,"Height",70)
+    if w<=0 or h<=0: return None
+    return g,(x,y,w,h)
+def diagram(bpm, expected_hash, model_id):
+    if sha(bpm)!=expected_hash: raise Blocked("SHA-256 del BPMN no coincide.")
+    with zipfile.ZipFile(io.BytesIO(bpm)) as outer:
+        ds=[n for n in outer.namelist() if n.lower().endswith(".diag")]
+        if len(ds)!=1: raise Blocked("Contenedor Bizagi ambiguo.")
+        with zipfile.ZipFile(io.BytesIO(outer.read(ds[0]))) as inner:
+            names=[n for n in inner.namelist() if n.rsplit("/",1)[-1]=="Diagram.xml"]
+            if len(names)!=1: raise Blocked("Diagram.xml ausente o ambiguo.")
+            raw=inner.read(names[0])
+    if len(raw)>25000000 or b"<!DOCTYPE" in raw.upper(): raise Blocked("XPDL no admitido.")
+    root=ET.fromstring(raw)
+    ids={e.get("Id") for e in root.iter() if e.get("Id")}
+    if model_id not in ids and model_id!=root.get("Id"): raise Blocked("Identificador del modelo no coincide.")
+    nodes=[]; edges=[]; warnings=[]
+    shape_types={"Pool","Lane","Activity","DataObject","Artifact"}
+    edge_types={"Transition","MessageFlow","Association"}
+    for el in root.iter():
+        typ=local(el)
+        if typ in shape_types:
+            if typ=="Pool" and el.get("BoundaryVisible")=="false": continue
+            sh=shape(el)
+            if sh: nodes.append((el,typ,*sh))
+        elif typ in edge_types:
+            g=graphic(el,"ConnectorGraphicsInfo")
+            if g is not None and len(coords(g))>=2: edges.append((el,typ,g,coords(g)))
+            else: warnings.append({"id":el.get("Id"),"tipo":typ,"motivo":"Sin geometría de conector"})
+    if not any(t=="Activity" for _,t,_,_ in nodes): raise Blocked("Modelo sin geometría de actividades.")
+    bounds=[]
+    for el,t,g,(x,y,w,h) in nodes:
+        bounds.extend([(x,y),(x+w,y+h)])
+        if g.get("TextX") is not None and g.get("TextY") is not None:
+            tx,ty=num(g,"TextX"),num(g,"TextY"); bounds.extend([(tx,ty),(tx+num(g,"TextWidth",150),ty+num(g,"TextHeight",80))])
+    for _,_,g,p in edges:
+        bounds.extend(p)
+        if g.get("TextX") is not None and g.get("TextY") is not None:
+            tx,ty=num(g,"TextX"),num(g,"TextY"); bounds.extend([(tx,ty),(tx+num(g,"TextWidth",150),ty+num(g,"TextHeight",40))])
+    left=min(x for x,y in bounds)-45; top=min(y for x,y in bounds)-45
+    width=max(x for x,y in bounds)-left+45; height=max(y for x,y in bounds)-top+45
+    if min(width,height)<=0 or max(width,height)>100000: raise Blocked("Dimensiones XPDL inválidas.")
+    scale=min(2.0,6200/max(width,height)); iw=max(1,round(width*scale)); ih=max(1,round(height*scale))
+    img=Image.new("RGB",(iw,ih),"white"); draw=ImageDraw.Draw(img)
+    svg=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{left} {top} {width} {height}" width="{width}" height="{height}"><rect x="{left}" y="{top}" width="{width}" height="{height}" fill="white"/>']
+    def pt(x,y):return ((x-left)*scale,(y-top)*scale)
+    def box(x,y,w,h):return (*pt(x,y),*pt(x+w,y+h))
+    def rect(x,y,w,h,fill,stroke="#78909c",radius=0):
+        svg.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{radius}" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
+        draw.rounded_rectangle(box(x,y,w,h),radius=max(0,round(radius*scale)),fill=fill,outline=stroke,width=max(1,round(1.5*scale)))
+    def line(points,color="#607d8b",dashed=False,arrow=False):
+        svg.append('<polyline points="'+" ".join(f"{x},{y}" for x,y in points)+f'" fill="none" stroke="{color}" stroke-width="1.8"'+(' stroke-dasharray="8 5"' if dashed else '')+'/>')
+        # Dibujar segmentos discontinuos también en la imagen raster.
+        for a,b in zip(points,points[1:]):
+            if dashed:
+                dx,dy=b[0]-a[0],b[1]-a[1]; leng=math.hypot(dx,dy)
+                for k in range(0,int(leng),13):
+                    if leng: draw.line([pt(a[0]+dx*k/leng,a[1]+dy*k/leng),pt(a[0]+dx*min(k+8,leng)/leng,a[1]+dy*min(k+8,leng)/leng)],fill=color,width=max(1,round(1.8*scale)))
+            else: draw.line([pt(*a),pt(*b)],fill=color,width=max(1,round(1.8*scale)))
+        if arrow and len(points)>1:
+            a,b=points[-2:]; ang=math.atan2(b[1]-a[1],b[0]-a[0]); ar=[b,(b[0]-10*math.cos(ang-.45),b[1]-10*math.sin(ang-.45)),(b[0]-10*math.cos(ang+.45),b[1]-10*math.sin(ang+.45))]
+            polygon(ar,color,color)
+    def polygon(points,fill,stroke):
+        svg.append('<polygon points="'+" ".join(f"{x},{y}" for x,y in points)+f'" fill="{fill}" stroke="{stroke}" stroke-width="1.5"/>')
+        draw.polygon([pt(*p) for p in points],fill=fill,outline=stroke)
+    def text(name,x,y,w,h,size=13):
+        name=clean(name)
+        if not name:return
+        chars=max(7,int(w/(size*.51))); lines=textwrap.wrap(name,width=chars,break_long_words=True,break_on_hyphens=False) or [name]
+        # No truncar etiquetas. Dejar el SVG ampliable y preservar denominaciones.
+        sy=y+max(size,(h-len(lines)*size*1.15)/2+size)
+        font=ImageFont.load_default(size=max(8,round(size*scale)))
+        for k,l in enumerate(lines):
+            yy=sy+k*size*1.15
+            svg.append(f'<text x="{x+w/2}" y="{yy}" font-family="Arial,sans-serif" font-size="{size}" text-anchor="middle" fill="#263238">{escape(l)}</text>')
+            draw.text(pt(x+w/2,yy-size*.8),l,font=font,fill="#263238",anchor="mt")
+    # Primero participantes y carriles, después conectores y nodos.
+    for e,t,g,(x,y,w,h) in nodes:
+        if t in ("Pool","Lane"):
+            rect(x,y,w,h,"#f5f8fb" if t=="Pool" else "#fafdff","#8ca2b4")
+            if t=="Pool" and not descendants(e,"Lane"):
+                text(e.get("Name"),x+4,y+4,w-8,h-8,13)
+            elif t=="Pool":
+                text(e.get("Name"),x+4,y+4,w-8,32,14)
+            else:
+                text(e.get("Name"),x+5,y+4,min(150,w-10),max(30,min(h-8,160)),12)
+    for e,t,g,p in edges: line(p,"#438b9b" if t=="MessageFlow" else "#657785",t!="Transition",t!="Association")
+    for e,t,g,(x,y,w,h) in nodes:
+        if t in ("Pool","Lane"):continue
+        cx,cy=x+w/2,y+h/2; typ=""
+        if t=="Activity":
+            if first(e,"StartEvent") is not None: typ="start"
+            elif first(e,"EndEvent") is not None: typ="end"
+            elif first(e,"IntermediateEvent") is not None: typ="intermediate"
+            elif first(e,"Route") is not None: typ="gateway"
+        if typ in ("start","end","intermediate"):
+            col={"start":"#31834a","end":"#ad3030","intermediate":"#3675a5"}[typ]
+            svg.append(f'<ellipse cx="{cx}" cy="{cy}" rx="{w/2}" ry="{h/2}" fill="white" stroke="{col}" stroke-width="3"/>')
+            draw.ellipse(box(x,y,w,h),fill="white",outline=col,width=max(1,round(3*scale)))
+        elif typ=="gateway":
+            polygon([(cx,y),(x+w,cy),(cx,y+h),(x,cy)],"#fff2cf","#be963a")
+        elif t=="DataObject":
+            polygon([(x,y),(x+w*.75,y),(x+w,y+h*.25),(x+w,y+h),(x,y+h)],"#ffffff","#78909c")
+        else: rect(x,y,w,h,"#eaf4fa","#6b94ad",6)
+        name=e.get("Name")
+        if g.get("TextX") is not None and g.get("TextY") is not None and num(g,"TextWidth")>0:
+            text(name,num(g,"TextX"),num(g,"TextY"),num(g,"TextWidth"),num(g,"TextHeight",h),13)
+        elif typ or t=="DataObject": text(name,x-45,y+h+3,w+90,55,12)
+        else: text(name,x+4,y+3,w-8,h-6,13)
+    for e,t,g,p in edges:
+        if e.get("Name") and g.get("TextX") is not None and g.get("TextY") is not None:
+            text(e.get("Name"),num(g,"TextX"),num(g,"TextY"),num(g,"TextWidth",150),num(g,"TextHeight",45),11)
+    svg.append("</svg>")
+    png=io.BytesIO();img.save(png,format="PNG",optimize=True)
+    return png.getvalue(), "".join(svg).encode(), (width,height), warnings
+
+def load_data(codigo, version, mode):
+    import psycopg
+    from psycopg.rows import dict_row
+    url=os.environ.get("DATABASE_URL")
+    if not url: raise Blocked("DATABASE_URL no configurada.")
+    if version != RISK_VERSION: raise Blocked("La metodología V42 utiliza exclusivamente la fuente de riesgos V2_BPMN.")
+    with psycopg.connect(url,connect_timeout=8,row_factory=dict_row) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            cur.execute(f"""SELECT z.*,x.fecha_extraccion,x.regla,x.riesgos_version,to_jsonb(f) AS fuente,b.contenido AS bpm,t.evidencia
+                FROM {S}.v42_resumen z LEFT JOIN {S}.v42_extraccion x ON x.id=z.extraccion_activa
+                LEFT JOIN {S}.v42_fuente_bpm f ON f.id=x.fuente_id LEFT JOIN {S}.v42_archivo_bpm b ON b.fuente_id=f.id AND b.sha256=f.sha256
+                LEFT JOIN {S}.v42_trazabilidad t ON t.extraccion_id=x.id WHERE z.codigo_normalizado=%s""",(codigo,))
+            z=cur.fetchone()
+            if not z or not z["extraccion_activa"] or z["bpm"] is None: raise Blocked("No existe un BPMN activo con copia verificada para este proceso.")
+            if z["riesgos_version"]!=version: raise Blocked("Versión de riesgos incompatible con la extracción.")
+            def rows(sql,args):cur.execute(sql,args);return cur.fetchall()
+            x=z["extraccion_activa"]; c=z["codigo"]
+            objetivo=rows(f"SELECT * FROM {S}.v42_objetivo WHERE codigo=%s AND origen<>'MANUAL' ORDER BY id DESC LIMIT 1",(c,))
+            o=objetivo[0] if objetivo else {}
+            oei=rows(f"SELECT o.codigo,o.descripcion FROM {S}.v42_proceso_oei l JOIN {S}.v42_oei o ON o.codigo=l.oei_codigo WHERE l.codigo=%s ORDER BY o.codigo",(c,))
+            entradas=rows(f"""SELECT a.nombre_original AS nombre,COALESCE((SELECT jsonb_agg(jsonb_build_object('nombre',p.nombre,'codigo',p.codigo_externo,'id_bpmn',p.bpmn_id,'evidencia',l.evidencia) ORDER BY p.id) FROM {S}.v42_entrada_proveedor l JOIN {S}.v42_participante p ON p.id=l.participante_id WHERE l.entrada_id=a.id),'[]') AS proveedores FROM {S}.v42_entrada a WHERE a.extraccion_id=%s ORDER BY a.orden""",(x,))
+            productos=rows(f"""SELECT a.nombre_original AS nombre,COALESCE((SELECT jsonb_agg(jsonb_build_object('nombre',p.nombre,'codigo',p.codigo_externo,'id_bpmn',p.bpmn_id,'evidencia',l.evidencia) ORDER BY p.id) FROM {S}.v42_producto_receptor l JOIN {S}.v42_participante p ON p.id=l.participante_id WHERE l.producto_id=a.id),'[]') AS receptores FROM {S}.v42_producto a WHERE a.extraccion_id=%s ORDER BY a.orden""",(x,))
+            registros=rows(f"SELECT * FROM {S}.v42_registro WHERE extraccion_id=%s ORDER BY orden",(x,))
+            riesgos=rows(f"SELECT id,tipo,numero,enunciado,sujeto,estado FROM {S}.riesgo WHERE codigo=%s AND version=%s ORDER BY tipo,numero",(c,version))
+            fuente_riesgos=rows(f"SELECT * FROM {S}.fuente_documental WHERE version=%s",(version,))
+            obs=rows(f"SELECT tipo,detalle,estado FROM {S}.v42_observacion WHERE codigo=%s ORDER BY id",(c,))
+            plant=rows(f"SELECT * FROM {S}.v42_plantilla_word WHERE clave='V42_INSTITUCIONAL'",())
+            if not plant:raise Blocked("Plantilla institucional no disponible.")
+            plantilla=plant[0]
+            if sha(bytes(plantilla["contenido"]))!=plantilla["sha256"]:raise Blocked("Plantilla no íntegra.")
+            revs=rows(f"SELECT {S}.v42_revision_detalle(id) AS ficha FROM {S}.v42_revision_actual WHERE codigo=%s AND version_riesgos=%s",(c,version))
+            manual=revs[0]["ficha"] if revs else None
+            d={"codigo":codigo,"nombre":z["nombre"],"dueno":OWNER,"nivel":z["nivel_id"],"tipo":"Misional","objetivo":o.get("revisado"),"objetivo_fuente":o,"oei":oei,"entradas":entradas,"productos":productos,"registros":registros,"riesgos":riesgos,"fuente_riesgos":fuente_riesgos[0] if fuente_riesgos else None,"fuente":z["fuente"],"extraccion_id":x,"regla":z["regla"],"fecha_extraccion":z["fecha_extraccion"],"evidencia":z["evidencia"],"observaciones":obs,"modo":mode,"revision":None,"revision_disponible":manual["id"] if manual else None}
+            if mode=="manual":
+                if not manual: raise Blocked("No hay una revisión funcional guardada.")
+                if str(manual["extraccion_base"])!=str(x):raise Blocked("La revisión funcional se basa en una extracción distinta; conciliar antes de generar.")
+                def items(k):return [a for a in manual["elementos"] if a["clase"]==k]
+                d.update(codigo=code(manual["codigo_visible"]),nombre=manual["nombre"],dueno=manual["dueno"],nivel=manual["nivel"],tipo=manual["tipo"],objetivo=manual["objetivo_revisado"],objetivo_fuente={"original":manual["objetivo_original"],"revisado":manual["objetivo_revisado"],"po_equivalente":manual["po_equivalente"],"archivo_fuente":manual["objetivo_fuente"],"fuente_url":manual["objetivo_url"]},oei=[{"codigo":a["codigo_ref"],"descripcion":a["nombre"]} for a in items("OEI")],entradas=[{"nombre":a["nombre"],"proveedores":a["participantes"]} for a in items("ENTRADA")],productos=[{"nombre":a["nombre"],"receptores":a["participantes"]} for a in items("PRODUCTO")],registros=[{"nombre_original":a["nombre"],"detalle":a["detalle"]} for a in items("REGISTRO")],riesgos=[r for r in manual["riesgos"] if r["estado"]!="DESCARTADO"],revision=manual["id"],revision_funcional=manual)
+            return d,bytes(z["bpm"]),bytes(plantilla["contenido"]),{k:v for k,v in plantilla.items() if k!="contenido"}
+
+def generate(d,bpm,template,template_meta):
+    if not all(clean(d.get(k)) for k in ("codigo","nombre","dueno","nivel","tipo","objetivo")): raise Blocked("Faltan datos generales u objetivo sustentado.")
+    if d["modo"]=="fuente" and not d.get("objetivo_fuente",{}).get("archivo_fuente"): raise Blocked("No hay fuente documental del objetivo.")
+    if d["modo"]=="fuente" and (d["dueno"]!=OWNER or d["tipo"]!="Misional" or [clean(x["codigo"]+": "+x["descripcion"]) for x in d["oei"]]!=[OEI]):raise Blocked("Dueño, tipo u objetivo estratégico incompatibles con V42.")
+    source=d["fuente"]; png,svg,dimensions,warnings=diagram(bpm,source["sha256"],source["modelo_id"])
+    ins=groups(d["entradas"],"proveedores");outs=groups(d["productos"],"receptores")
+    input_names={norm(x["nombre"]) for x in d["entradas"]};output_names={norm(x["nombre"]) for x in d["productos"]}
+    regs=[];seen=set()
+    for a in d["registros"]:
+        n=clean(a["nombre_original"]);k=norm(n)
+        if not n or k in seen or k in input_names or k in output_names: raise Blocked("Registro duplicado o coincide con entrada/producto.")
+        if d["modo"]=="fuente" and not (a.get("objeto_id") and a.get("actividad_id") and a.get("evidencia")):raise Blocked("Registro sin evidencia de generación interna.")
+        seen.add(k);regs.append(n)
+    doc=Document(io.BytesIO(template))
+    if len(doc.tables)!=5 or not doc.sections[0].header.tables:raise Blocked("Estructura institucional no reconocida.")
+    strip_breaks(doc)
+    head=doc.sections[0].header.tables[0]
+    celltext(head.cell(1,2),[d["codigo"]+" "+d["nombre"]]);celltext(head.cell(1,4),["02"],True)
+    t=doc.tables[0]
+    for i,j,val in [(0,1,d["dueno"]),(0,3,d["nivel"]),(1,1,d["objetivo"]),(1,3,d["tipo"]),(2,1,"\n".join(x["codigo"]+": "+x["descripcion"] for x in d["oei"]))]:
+        celltext(t.cell(i,j),str(val).splitlines(),j==3)
+    matrix=doc.tables[1]; prototype=deepcopy(matrix.rows[1]._tr)
+    for tr in list(matrix._tbl.tr_lst)[1:]:matrix._tbl.remove(tr)
+    h=matrix.rows[0]._tr.get_or_add_trPr();flag=OxmlElement("w:tblHeader");h.append(flag)
+    for i in range(max(1,len(ins),len(outs))):
+        matrix._tbl.append(deepcopy(prototype));row=matrix.rows[-1]
+        # Ninguna fusión entre lados. Bloques con conjunto idéntico de actores.
+        for side,blocks in [(0,ins),(2,outs)]:
+            b=blocks[i] if i<len(blocks) else {"actores":[],"documentos":[]}
+            names=b["documentos"]; names=["- "+n for n in names] if len(names)>1 else names
+            if side==0:celltext(row.cells[0],b["actores"]);celltext(row.cells[1],names)
+            else:celltext(row.cells[2],names);celltext(row.cells[3],b["actores"])
+    dg=doc.tables[2];page_before(dg);cell=dg.cell(1,0);cell.text=""
+    p=cell.paragraphs[0];p.alignment=WD_ALIGN_PARAGRAPH.CENTER
+    p.paragraph_format.space_before=Pt(0);p.paragraph_format.space_after=Pt(0)
+    w,h=dimensions;scale=min(26.3/w,12.2/h)
+    p.add_run().add_picture(io.BytesIO(png),width=Cm(w*scale),height=Cm(h*scale))
+    # El alto fijo de la plantilla se reduce para dejar margen al encabezado.
+    dg.rows[1].height=Cm(12.7)
+    from docx.enum.table import WD_ROW_HEIGHT_RULE
+    dg.rows[1].height_rule=WD_ROW_HEIGHT_RULE.AT_LEAST
+    rt=doc.tables[3];page_before(rt);lines=[]
+    for typ,title in [("DESEMPENO","Riesgos de desempeño:"),("INTEGRIDAD","Riesgos de integridad:")]:
+        if lines:lines.append("")
+        lines.append(title)
+        selected=sorted([r for r in d["riesgos"] if r["tipo"]==typ],key=lambda r:r["numero"])
+        for r in selected:lines.append(str(r["numero"])+". "+r["enunciado"])
+    celltext(rt.cell(0,1),lines)
+    celltext(rt.cell(1,1),[str(i)+". "+n for i,n in enumerate(regs,1)])
+    # Permitir flujo de riesgos largos; conservar íntegra la tabla de firmas.
+    for r in rt.rows:
+        pr=r._tr.get_or_add_trPr()
+        for v in list(pr):
+            if v.tag==qn("w:cantSplit"):pr.remove(v)
+    sig=doc.tables[4]
+    for idx,r in enumerate(sig.rows):
+        for c in r.cells:
+            for p in c.paragraphs:p.paragraph_format.keep_with_next=(idx<len(sig.rows)-1)
+    # Evitar párrafo final alto que cree una página vacía.
+    last=doc.paragraphs[-1]
+    last.paragraph_format.space_before=Pt(0);last.paragraph_format.space_after=Pt(0);last.paragraph_format.line_spacing=Pt(1)
+    for r in last.runs:r.font.size=Pt(1)
+    if d["modo"]=="manual":
+        p=doc.sections[0].footer.paragraphs[0];p.text="BORRADOR FUNCIONAL · Revisión "+str(d["revision"])+" · Pendiente de validación"
+        p.alignment=WD_ALIGN_PARAGRAPH.CENTER
+        for r in p.runs:r.font.name="Arial";r.font.size=Pt(9)
+    out=io.BytesIO();doc.save(out);word=out.getvalue()
+    # Verificación estructural independiente tras guardar.
+    check=Document(io.BytesIO(word))
+    if len(check.tables)!=5 or check.tables[3].cell(0,1).text.split("\n")!=lines:raise Blocked("Control de integridad Word no conforme.")
+    if check.tables[3].cell(1,1).text.splitlines()!=[str(i)+". "+n for i,n in enumerate(regs,1)]:raise Blocked("Control de registros no conforme.")
+    trace={**d,"plantilla":template_meta,"sha256_word":sha(word),"sha256_diagrama_png":sha(png),"sha256_diagrama_svg":sha(svg),"version_institucional":"02","generador":"V42_DB_1","fecha_generacion":datetime.now(timezone.utc).isoformat(),"diagrama":"Reconstrucción auxiliar XPDL según coordenadas del BPMN, no exportación oficial Bizagi.","observaciones_diagrama":warnings,"qa":{"estructura_word":"CONFORME","riesgos_literalidad":"CONFORME_CON_DATOS_DE_MODO","hash_bpm":"CONFORME","entradas":len(input_names),"productos":len(output_names),"relaciones_entrada":sum(len(a["proveedores"]) for a in d["entradas"]),"relaciones_producto":sum(len(a["receptores"]) for a in d["productos"]),"registros":len(regs),"desempeno":sum(r["tipo"]=="DESEMPENO" for r in d["riesgos"]),"integridad":sum(r["tipo"]=="INTEGRIDAD" for r in d["riesgos"]),"revision_visual":"PENDIENTE","paginas":None,"validacion_funcional":"NO_IMPLICADA"}}
+    return word,png,svg,trace
+
+class handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        try:
+            q=parse_qs(urlparse(self.path).query);codigo=code(q.get("codigo",[""])[0]);version=q.get("version",[RISK_VERSION])[0];mode=q.get("modo",["fuente"])[0];fmt=q.get("formato",["docx"])[0]
+            if mode not in ("fuente","manual") or fmt not in ("docx","zip"):raise Blocked("Modo o formato inválido.")
+            d,bpm,template,meta=load_data(codigo,version,mode)
+            word,png,svg,trace=generate(d,bpm,template,meta);prefix=d["codigo"]
+            stem=prefix+"_FICHA_V42"+("_BORRADOR" if mode=="manual" else "")
+            if fmt=="zip":
+                o=io.BytesIO()
+                with zipfile.ZipFile(o,"w",zipfile.ZIP_DEFLATED) as z:
+                    z.writestr(stem+".docx",word);z.writestr(prefix+"_DIAGRAMA.svg",svg);z.writestr(prefix+"_DIAGRAMA.png",png);z.writestr(prefix+"_TRAZABILIDAD_V42.json",json.dumps(trace,ensure_ascii=False,indent=2,default=str))
+                    z.writestr("QA_CONSOLIDADO_V42.json",json.dumps(trace["qa"],ensure_ascii=False,indent=2))
+                    z.writestr("QA_CONSOLIDADO_V42.md","# Control V42\n\n"+ "\n".join("- "+str(k)+": "+str(v) for k,v in trace["qa"].items())+"\n\nNo implica aprobación institucional. Revisar visualmente antes de emitir.")
+                data=o.getvalue();mime="application/zip";name=stem+".zip"
+            else:data=word;mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document";name=stem+".docx"
+            self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Content-Disposition",f'attachment; filename="{name}"');self.send_header("Cache-Control","private, no-store");self.send_header("Content-Length",str(len(data)));self.send_header("X-Content-Type-Options","nosniff");self.end_headers();self.wfile.write(data)
+        except Blocked as e:self.error_json(409,str(e))
+        except Exception as e:
+            logging.error("Ficha V42: %s",type(e).__name__);self.error_json(500,"No fue posible generar la ficha. Revise la configuración y las fuentes.")
+    def error_json(self,status,msg):
+        self.send_response(status);self.send_header("Content-Type","application/json; charset=utf-8");self.send_header("Cache-Control","private, no-store");self.end_headers();self.wfile.write(json.dumps({"error":msg},ensure_ascii=False).encode())
