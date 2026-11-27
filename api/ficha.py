@@ -118,12 +118,20 @@ def diagram(bpm, expected_hash, model_id):
     nodes=[]; edges=[]; warnings=[]
     shape_types={"Pool","Lane","Activity","DataObject","Artifact"}
     edge_types={"Transition","MessageFlow","Association"}
+    pools={el.get("Id"):shape(el) for el in root.iter() if local(el)=="Pool"}
     for el in root.iter():
         typ=local(el)
         if typ in shape_types:
             if typ=="Pool" and el.get("BoundaryVisible")=="false": continue
             sh=shape(el)
-            if sh: nodes.append((el,typ,*sh))
+            if sh:
+                g,(x,y,w,h)=sh
+                if typ=="Lane":
+                    parent=pools.get(el.get("ParentPool"))
+                    if parent:
+                        _,(px,py,_,_)=parent
+                        x+=px; y+=py
+                nodes.append((el,typ,g,(x,y,w,h)))
         elif typ in edge_types:
             g=graphic(el,"ConnectorGraphicsInfo")
             if g is not None and len(coords(g))>=2: edges.append((el,typ,g,coords(g)))
@@ -132,7 +140,7 @@ def diagram(bpm, expected_hash, model_id):
     bounds=[]
     for el,t,g,(x,y,w,h) in nodes:
         bounds.extend([(x,y),(x+w,y+h)])
-        if g.get("TextX") is not None and g.get("TextY") is not None:
+        if t not in ("Lane","Pool") and g.get("TextX") is not None and g.get("TextY") is not None:
             tx,ty=num(g,"TextX"),num(g,"TextY"); bounds.extend([(tx,ty),(tx+num(g,"TextWidth",150),ty+num(g,"TextHeight",80))])
     for _,_,g,p in edges:
         bounds.extend(p)
@@ -259,7 +267,9 @@ def load_data(codigo, version, mode):
 def generate(d,bpm,template,template_meta):
     if not all(clean(d.get(k)) for k in ("codigo","nombre","dueno","nivel","tipo","objetivo")): raise Blocked("Faltan datos generales u objetivo sustentado.")
     if d["modo"]=="fuente" and not d.get("objetivo_fuente",{}).get("archivo_fuente"): raise Blocked("No hay fuente documental del objetivo.")
-    if d["modo"]=="fuente" and (d["dueno"]!=OWNER or d["tipo"]!="Misional" or [clean(x["codigo"]+": "+x["descripcion"]) for x in d["oei"]]!=[OEI]):raise Blocked("Dueño, tipo u objetivo estratégico incompatibles con V42.")
+    if d["modo"]=="fuente" and (d["dueno"]!=OWNER or d["tipo"]!="Misional" or [clean(x["codigo"]+": "+x["descripcion"]).rstrip(".") for x in d["oei"]]!=[OEI]):raise Blocked("Dueño, tipo u objetivo estratégico incompatibles con V42.")
+    if d["modo"]=="fuente":
+        d["oei"]=[{"codigo":"OEI.01","descripcion":OEI.split(": ",1)[1]}]
     source=d["fuente"]; png,svg,dimensions,warnings=diagram(bpm,source["sha256"],source["modelo_id"])
     ins=groups(d["entradas"],"proveedores");outs=groups(d["productos"],"receptores")
     input_names={norm(x["nombre"]) for x in d["entradas"]};output_names={norm(x["nombre"]) for x in d["productos"]}
