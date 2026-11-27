@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gestión de riesgos y procesos | EJE No Penal</title><link rel="stylesheet" href="/styles.css"><script src="/app.js" type="module"></script></head>
+<body>
+<header class="top"><div class="identity"><div class="mark" aria-hidden="true">PJ</div><div><strong>Gestión de riesgos y procesos</strong><small>Poder Judicial · EJE No Penal</small></div></div><div class="top-actions"><span id="connection" class="connection">Sin conexión</span><button class="secondary" id="theme" type="button" aria-label="Cambiar tema">Tema</button><button id="logout" type="button" class="secondary" hidden>Salir</button></div></header>
+<main>
+<section id="login" class="auth panel"><p class="eyebrow">ACCESO RESTRINGIDO</p><h1>Tablero institucional</h1><p>Consulta los procesos, productos, registros y riesgos almacenados en la base de datos.</p><form id="login-form"><label for="token">Token de acceso</label><input id="token" type="password" required autocomplete="off" minlength="24" placeholder="Ingrese su token"><button type="submit" class="primary">Ingresar</button></form><p id="login-status" role="status" class="muted"></p></section>
+<div id="workspace" hidden>
+<nav class="breadcrumbs"><button id="home" type="button" class="text-button">Inicio</button><span id="crumb"></span></nav>
+<section id="dashboard">
+<div class="hero"><div><p class="eyebrow">SEGUIMIENTO EJECUTIVO</p><h1>Panorama de riesgos</h1><p class="muted">Identificación por proceso y tipología. El número de riesgos no representa su severidad.</p></div><div class="hero-actions"><label for="version">Versión de riesgos</label><select id="version"></select><button id="refresh" type="button" class="secondary">Actualizar</button></div></div>
+<div id="kpis" class="kpi-grid" aria-live="polite"></div>
+<div class="analytics"><section class="panel composition"><div class="section-head"><div><p class="eyebrow">COMPOSICIÓN</p><h2>Tipos de riesgo</h2></div></div><div id="distribution"></div></section><section class="panel"><div class="section-head"><div><p class="eyebrow">AGRUPACIÓN</p><h2>Riesgos por familia de proceso</h2></div></div><div id="families"></div></section></div>
+<section class="panel inventory"><div class="section-head"><div><p class="eyebrow">INVENTARIO</p><h2>Procesos y riesgos asociados</h2></div><button id="export" class="secondary" type="button">Exportar CSV</button></div>
+<div class="filters"><div class="search"><label for="search">Buscar proceso</label><input id="search" placeholder="Código, nombre o dueño"></div><div><label for="specialty">Especialidad</label><select id="specialty"><option value="">Todas</option></select></div><div><label for="level">Nivel</label><select id="level"><option value="">Todos</option></select></div><div><label for="risk-type">Tipo de riesgo</label><select id="risk-type"><option value="">Todos</option><option value="DESEMPENO">Desempeño</option><option value="INTEGRIDAD">Integridad</option></select></div><div><label for="sort">Orden</label><select id="sort"><option value="total">Mayor cantidad</option><option value="code">Código</option><option value="name">Nombre</option></select></div></div>
+<p id="result-count" class="muted" aria-live="polite"></p><div class="legend"><span><i class="dot d"></i> Desempeño</span><span><i class="dot i"></i> Integridad</span></div>
+<div class="table-wrap"><table class="catalog"><thead><tr><th>Proceso</th><th>Distribución</th><th>Desempeño</th><th>Integridad</th><th>Total</th><th>Ficha</th></tr></thead><tbody id="processes"></tbody></table></div><div class="pagination"><button id="prev" class="secondary">Anterior</button><span id="page"></span><button id="next" class="secondary">Siguiente</button></div></section></section>
+<section id="detail" hidden><div id="detail-content" aria-live="polite"></div></section>
+<p id="global-status" role="status" class="muted"></p>
+</div></main>
+<footer>Consulta de información documental · Los riesgos propuestos requieren validación institucional.</footer>
+</body></html>
