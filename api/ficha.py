@@ -37,9 +37,26 @@ def code(value):
     m = re.fullmatch(r"M?\.?0*4(?:\.\d+)+", str(value or ""), re.I)
     if not m: raise Blocked("Código de proceso no válido.")
     return "M4" + "".join("." + str(int(x)) for x in m.group().replace("M","").replace("m","").strip(".").split(".")[1:])
+# Formato de presentación V42: sólo columnas de proveedor y receptor.
+ACTOR_LOWER = frozenset("el la los las un una unos unas al del de a ante bajo con contra desde durante en entre hacia hasta mediante para por según sin sobre tras versus vía y e o u ni que".split())
+ACTOR_ACRONYMS = frozenset("PJ EJE SIJ SINOE SINOJ SINOTEL SERNOT SINAREJ SUNAT SUNARP RENIEC CONADIS ASBANC NLPT CPC OEI GTI GSJ MCL MP FN TC DNI RUC PDF BPMN XPDL ETIINLPT PEJENP EJE-NP CSJ SIE SIGA REMAJU REDAM REDJUM REPEJ RUVA SERJUS CEJ MPE".split())
+def actor_title(value):
+    def word(match):
+        w = match.group()
+        if re.fullmatch(r"[A-Za-z]*\d[\w.]*", w) or re.fullmatch(r"[A-Z]\.", w):
+            return w
+        if w.casefold() in ACTOR_LOWER:
+            return w.lower()
+        if w.upper() in ACTOR_ACRONYMS:
+            return w.upper()
+        return w[:1].upper() + w[1:].lower()
+    return re.sub(r"M\.?\d+(?:\.\d+)*|PO(?:\.\d+)+|[^\W\d_]+(?:\d[\w.]*)?|\d+(?:\.\d+)*", word, str(value), flags=re.UNICODE | re.IGNORECASE)
 def actor_text(p):
     name, c = clean(p.get("nombre")), clean(p.get("codigo"))
-    return name if not c or name.casefold().startswith(c.casefold()) else c+" "+name
+    # El código y la identidad de agrupación se mantienen independientes del estilo.
+    if c and name.casefold().startswith(c.casefold()):
+        return c + actor_title(name[len(c):])
+    return (c+" " if c else "") + actor_title(name)
 def groups(rows, key):
     # V42: identidad documental y agrupación sólo por conjunto COMPLETO de actores.
     docs = {}
@@ -49,7 +66,10 @@ def groups(rows, key):
         g = docs.setdefault(norm(n), {"documento": n, "actores": {}})
         for p in r.get(key, []):
             a = actor_text(p)
-            if a: g["actores"].setdefault(clean(a).casefold(), a)
+            if a:
+                original, c = clean(p.get("nombre")), clean(p.get("codigo"))
+                identity = original if not c or original.casefold().startswith(c.casefold()) else c+" "+original
+                g["actores"].setdefault(identity.casefold(), a)
     blocks = {}
     for g in docs.values():
         signature = tuple(sorted(g["actores"]))

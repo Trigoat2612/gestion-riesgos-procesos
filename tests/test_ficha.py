@@ -11,6 +11,12 @@ class TestFicha(unittest.TestCase):
     def test_group(self):
         a=[{"nombre":"A","proveedores":[{"nombre":"P"},{"nombre":"Q"}]},{"nombre":"B","proveedores":[{"nombre":"Q"},{"nombre":"P"}]},{"nombre":"C","proveedores":[{"nombre":"P"}]}]
         g=m.groups(a,"proveedores");self.assertEqual(len(g),2);self.assertEqual(g[0]["documentos"],["A","B"])
+    def test_actor_title(self):
+        self.assertEqual(m.actor_title("CALIFICACIÓN DE DEMANDA DE LA ESPECIALIDAD LABORAL EN JUZGADO"),"Calificación de Demanda de la Especialidad Laboral en Juzgado")
+        self.assertEqual(m.actor_text({"codigo":"M.4.6.2.1","nombre":"NOTIFICACIÓN ELECTRÓNICA Y/O FÍSICA EN EL EJE"}),"M.4.6.2.1 Notificación Electrónica y/o Física en el EJE")
+        self.assertEqual(m.actor_text({"codigo":"M4.1.1","nombre":"M4.1.1 RECEPCIÓN DEL EXPEDIENTE"}),"M4.1.1 Recepción del Expediente")
+        self.assertEqual(m.actor_title("PODER JUDICIAL DEL PERÚ (PJ)"),"Poder Judicial del Perú (PJ)")
+        self.assertEqual(m.groups([{"nombre":"AUTO EMITIDO","receptores":[{"nombre":"SALA SUPERIOR"}]}],"receptores")[0],{"documentos":["AUTO EMITIDO"],"actores":["Sala Superior"]})
     def test_code(self):
         self.assertEqual(m.code("M.04.02.01.01"),"M4.2.1.1")
         with self.assertRaises(m.Blocked):m.code("../")
