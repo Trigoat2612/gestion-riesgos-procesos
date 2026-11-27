@@ -18,7 +18,9 @@ class SyncTests(unittest.TestCase):
     def test_engine_adapter(self):
         self.assertEqual(m.adapt_engine_source("Generador_V37/generar_lote_v21.py",b"from artifact_tool import Blob, SpreadsheetFile"),b"import openpyxl")
         self.assertEqual(m.adapt_engine_source("Extensiones/extraer.py",b"code"),b"code")
-    def test_auth(self):
-        self.assertTrue(m.authorized("x"*16,"x"*16))
-        self.assertFalse(m.authorized("x"*16,""))
-        self.assertFalse(m.authorized("z"*16,"x"*16))
+    def test_origin_without_password(self):
+        self.assertTrue(m.same_origin({"Host":"app.vercel.app","Origin":"https://app.vercel.app","Sec-Fetch-Site":"same-origin"},True))
+        self.assertFalse(m.same_origin({"Host":"app.vercel.app","Origin":"https://otro.example"},True))
+        self.assertFalse(m.same_origin({"Host":"app.vercel.app"},True))
+        self.assertFalse(m.same_origin({"Host":"app.vercel.app","Origin":"http://app.vercel.app"},True))
+        self.assertTrue(m.same_origin({"Host":"localhost:3000","Origin":"http://localhost:3000"},False))

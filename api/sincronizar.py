@@ -1,10 +1,10 @@
-"""Sincronización incremental V42. Sólo operadores autorizados y carpeta fija."""
-import hashlib, hmac, io, json, logging, os, re, sys, tempfile, zipfile, unicodedata
+"""Sincronización incremental V42. Carpeta fija; proteger el despliegue externamente si se requiere acceso restringido."""
+import hashlib, io, json, logging, os, re, sys, tempfile, zipfile, unicodedata
 from pathlib import Path
 from collections import defaultdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from contextlib import contextmanager
 S="ejenp_riesgos_procesos"
 FOLDER="10aJxWii87Ykkaj6boPhjRFHPjPHuW-TB"
@@ -22,8 +22,15 @@ def code(s):
     return "M"+".".join(str(int(x)) for x in m[1].split(".")) if m else None
 def comparable(s):
     return clean("".join(c for c in unicodedata.normalize("NFD",clean(s).casefold()) if not unicodedata.combining(c)))
-def authorized(password,secret):
-    return bool(secret and len(secret)>=16 and isinstance(password,str) and len(password)<=1024 and hmac.compare_digest(sha(password.encode()),sha(secret.encode())))
+def same_origin(headers,production=None):
+    # Defensa CSRF, no autenticación.
+    if production is None:production=os.environ.get("VERCEL")=="1"
+    host=headers.get("Host");origin=headers.get("Origin");site=headers.get("Sec-Fetch-Site")
+    if not host or not origin or (site and site!="same-origin"):return False
+    try:
+        u=urlsplit(origin)
+        return (u.scheme=="https" or (not production and u.scheme=="http")) and u.netloc.lower()==host.lower() and not (u.username or u.password or u.path or u.query or u.fragment)
+    except ValueError:return False
 def parse_date(s):return datetime.fromisoformat(s.replace("Z","+00:00"))
 def unchanged(f,rows):
     return any(r["drive_id"]==f["id"] and r["archivo"]==f["name"] and r["tamano"]==int(f["size"]) and r["modificado"]==parse_date(f["modifiedTime"]) for r in rows)
@@ -253,10 +260,9 @@ def persist(cur,model,f,files,raw):
 class handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
-            secret=os.environ.get("EDITOR_PASSWORD","")
-            if not secret or len(secret)<16 or not os.environ.get("DATABASE_IMPORT_URL") or not os.environ.get("DRIVE_SERVICE_ACCOUNT_JSON"):
-                return self.reply(503,{"error":"Sincronización no configurada: requiere EDITOR_PASSWORD, DATABASE_IMPORT_URL y DRIVE_SERVICE_ACCOUNT_JSON en Vercel."})
-            if not authorized(self.headers.get("X-Editor-Password"),secret):return self.reply(403,{"error":"Contraseña de edición incorrecta."})
+            if not same_origin(self.headers):return self.reply(403,{"error":"Solicitud de otro origen no permitida."})
+            if not os.environ.get("DATABASE_IMPORT_URL") or not os.environ.get("DRIVE_SERVICE_ACCOUNT_JSON"):
+                return self.reply(503,{"error":"Sincronización no configurada: requiere DATABASE_IMPORT_URL y DRIVE_SERVICE_ACCOUNT_JSON en Vercel."})
             if not self.headers.get("Content-Type","").startswith("application/json"):return self.reply(415,{"error":"Se requiere JSON."})
             size=int(self.headers.get("Content-Length","0"))
             if size<2 or size>8000:raise Invalid("Solicitud inválida.")

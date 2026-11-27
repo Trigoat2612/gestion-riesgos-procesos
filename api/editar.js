@@ -1,4 +1,4 @@
-const db=require('../lib/db');const {send}=require('../lib/auth');const {validate,authorized}=require('../lib/editor');
+const db=require('../lib/db');const {send}=require('../lib/auth');const {validate}=require('../lib/editor');const {sameOrigin}=require('../lib/write-origin');
 async function readBody(req){
  if(req.body&&typeof req.body==='object'&&!Buffer.isBuffer(req.body)){if(Buffer.byteLength(JSON.stringify(req.body))>750000)throw Object.assign(new Error('Solicitud demasiado grande.'),{code:'INVALID_INPUT'});return req.body;}
  if(typeof req.body==='string'||Buffer.isBuffer(req.body)){if(Buffer.byteLength(req.body)>750000)throw Object.assign(new Error('Solicitud demasiado grande.'),{code:'INVALID_INPUT'});return JSON.parse(req.body.toString());}
@@ -6,8 +6,8 @@ async function readBody(req){
 }
 module.exports=async(req,res)=>{
  if(req.method!=='POST'){res.setHeader('Allow','POST');return send(res,405,{error:'Método no permitido'});}
- if(!process.env.EDITOR_PASSWORD||process.env.EDITOR_PASSWORD.length<16||!process.env.DATABASE_WRITE_URL)return send(res,503,{error:'Edición aún no habilitada en este despliegue. Configure EDITOR_PASSWORD y DATABASE_WRITE_URL.'});
- if(!authorized(req.headers['x-editor-password']))return send(res,403,{error:'Contraseña de edición incorrecta.'});
+ if(!sameOrigin(req.headers))return send(res,403,{error:'Solicitud de otro origen no permitida.'});
+ if(!process.env.DATABASE_WRITE_URL)return send(res,503,{error:'Edición no configurada: requiere DATABASE_WRITE_URL en el servidor.'});
  if(!String(req.headers['content-type']||'').startsWith('application/json'))return send(res,415,{error:'Contenido JSON requerido.'});
  try{
   const v=validate(await readBody(req));
