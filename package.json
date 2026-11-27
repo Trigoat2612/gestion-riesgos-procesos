@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
     "test": "node --test",
-    "check": "node --check server.js && node --check api/dashboard.js && node --check api/proceso.js && node --check lib/queries.js && node --check public/app.js"
+    "check": "node --check server.js && node --check api/dashboard.js && node --check api/proceso.js && node --check lib/queries.js && node --check public/app.js && node --check lib/v42.js"
   },
   "dependencies": {
     "pg": "^8.13.0"
