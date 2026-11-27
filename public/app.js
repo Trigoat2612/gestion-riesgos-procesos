@@ -1,3 +1,4 @@
+import {setupWorkflows} from './workflows.js';
 import {renderEditor} from './editor.js';
 import {filterProcesses,totals,families,total,countFor,csvCell} from './model.js';
 const $=id=>document.getElementById(id);
@@ -28,7 +29,7 @@ function render(){
  for(const p of state.rows.slice(start,start+state.size)){
   const tr=el('tr'),bt=append(el('button',null,'process-link'),el('strong',p.codigo_normalizado||p.codigo),el('span',p.nombre));bt.type='button';bt.addEventListener('click',()=>openDetail(p.codigo));
   const c=append(el('td'),bt,el('small',[p.especialidad,p.nivel?'Nivel '+p.nivel:''].filter(Boolean).join(' · '),'muted'));
-  append(tr,c,append(el('td'),bar(p.desempeno,p.integridad,max)),el('td',number(p.desempeno),'num'),el('td',number(p.integridad),'num'),append(el('td',null,'num'),el('strong',number(total(p)))),append(el('td'),tag(p.estado_v42?(p.extraccion_activa?'V42 · ':'')+p.estado_v42.replaceAll('_',' '):'Histórica',p.estado_v42==='VALIDADO'?'ok':'warn'),el('small',Number(p.fuentes_v42||0)+' fuente(s) BPMN','muted')));body.append(tr);
+  append(tr,c,append(el('td'),bar(p.desempeno,p.integridad,max)),el('td',p.riesgos_documentados===false?'—':number(p.desempeno),'num'),el('td',p.riesgos_documentados===false?'—':number(p.integridad),'num'),append(el('td',null,'num'),el('strong',p.riesgos_documentados===false?'Pendiente':number(total(p)))),append(el('td'),tag(p.estado_v42?(p.extraccion_activa?'V42 · ':'')+p.estado_v42.replaceAll('_',' '):'Histórica',p.estado_v42==='VALIDADO'?'ok':'warn'),el('small',Number(p.fuentes_v42||0)+' fuente(s) BPMN','muted')));body.append(tr);
  }
  if(!state.rows.length){const td=el('td','No se encontraron procesos.','empty');td.colSpan=6;body.append(append(el('tr'),td));}
  $('page').textContent='Página '+state.page+' de '+pages;$('prev').disabled=state.page<=1;$('next').disabled=state.page>=pages;
@@ -105,3 +106,5 @@ $('theme').addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==
 
 home();
 load().catch(e=>{$('global-status').textContent=errorText(e);$('connection').textContent='Sin conexión';});
+
+setupWorkflows({getData:()=>state.data,reload:()=>load(state.version)});

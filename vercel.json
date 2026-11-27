@@ -8,6 +8,9 @@
     },
     "api/ficha.py": {
       "maxDuration": 60
+    },
+    "api/sincronizar.py": {
+      "maxDuration": 60
     }
   },
   "headers": [

@@ -1,0 +1,4 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {makeZip,crc32} from '../public/zip.js';
+test('CRC32 standard',()=>assert.equal(crc32(new TextEncoder().encode('123456789')),0xcbf43926));
+test('ZIP local and central headers',async()=>{const b=await makeZip([{name:'A.docx',blob:new Blob(['abc'])},{name:'report.json',blob:new Blob(['{}'])}]);const a=new Uint8Array(await b.arrayBuffer()),v=new DataView(a.buffer);assert.equal(v.getUint32(0,true),0x04034b50);assert.equal(v.getUint32(a.length-22,true),0x06054b50);assert.equal(v.getUint16(a.length-12,true),2);assert.equal(v.getUint32(v.getUint32(a.length-6,true),true),0x02014b50);});
+test('rejects duplicate and traversal',async()=>{await assert.rejects(makeZip([{name:'../a',blob:new Blob(['x'])}]));await assert.rejects(makeZip([{name:'a',blob:new Blob(['x'])},{name:'a',blob:new Blob(['x'])}]));});
