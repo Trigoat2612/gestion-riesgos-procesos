@@ -25,6 +25,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 S = "ejenp_riesgos_procesos"
 OWNER = "Secretario Técnico del Equipo Técnico Institucional de Implementación de la Nueva Ley Procesal del Trabajo"
+SIGNATORY = "Secretario Técnico del Equipo Institucional de Implementación de la Nueva Ley Procesal del Trabajo"
+PENDING = "PENDIENTE DE COMPLETAR"
 OEI = "OEI.01: Fortalecer la celeridad de la administración de justicia del Poder Judicial en beneficio de la sociedad"
 RISK_VERSION = "V2_BPMN"
 class Blocked(Exception): pass
@@ -427,8 +429,8 @@ def load_data(codigo, version, mode):
                 LEFT JOIN {S}.v42_fuente_bpm f ON f.id=x.fuente_id LEFT JOIN {S}.v42_archivo_bpm b ON b.fuente_id=f.id AND b.sha256=f.sha256
                 LEFT JOIN {S}.v42_trazabilidad t ON t.extraccion_id=x.id WHERE z.codigo_normalizado=%s""",(codigo,))
             z=cur.fetchone()
-            if not z or not z["extraccion_activa"] or z["bpm"] is None: raise Blocked("No existe un BPMN activo con copia verificada para este proceso.")
-            if z["riesgos_version"]!=version: raise Blocked("Versión de riesgos incompatible con la extracción.")
+            if not z: raise Blocked("Proceso no registrado en el catálogo V42.")
+            if z["extraccion_activa"] and z["riesgos_version"]!=version: raise Blocked("Versión de riesgos incompatible con la extracción.")
             def rows(sql,args):cur.execute(sql,args);return cur.fetchall()
             x=z["extraccion_activa"]; c=z["codigo"]
             objetivo=rows(f"SELECT * FROM {S}.v42_objetivo WHERE codigo=%s AND origen<>'MANUAL' ORDER BY id DESC LIMIT 1",(c,))
@@ -446,8 +448,7 @@ def load_data(codigo, version, mode):
             if sha(bytes(plantilla["contenido"]))!=plantilla["sha256"]:raise Blocked("Plantilla no íntegra.")
             revs=rows(f"SELECT {S}.v42_revision_detalle(id) AS ficha FROM {S}.v42_revision_actual WHERE codigo=%s AND version_riesgos=%s",(c,version))
             manual=revs[0]["ficha"] if revs else None
-            if mode=="fuente" and not riesgos:raise Blocked("No hay riesgos documentados en la fuente V2 para este proceso; pendiente de validación.")
-            d={"codigo":codigo,"nombre":z["nombre"],"dueno":OWNER,"nivel":z["nivel_id"],"tipo":"Misional","objetivo":o.get("revisado"),"objetivo_fuente":o,"oei":oei,"entradas":entradas,"productos":productos,"registros":registros,"riesgos":riesgos,"fuente_riesgos":fuente_riesgos[0] if fuente_riesgos else None,"fuente":z["fuente"],"extraccion_id":x,"regla":z["regla"],"fecha_extraccion":z["fecha_extraccion"],"evidencia":z["evidencia"],"observaciones":obs,"modo":mode,"revision":None,"revision_disponible":manual["id"] if manual else None}
+            d={"codigo":codigo,"nombre":z["nombre"],"dueno":OWNER,"nivel":z["nivel_id"],"tipo":"Misional","objetivo":o.get("revisado"),"objetivo_fuente":o,"oei":oei,"entradas":entradas,"productos":productos,"registros":registros,"riesgos":riesgos,"fuente_riesgos":fuente_riesgos[0] if fuente_riesgos else None,"fuente":z["fuente"],"extraccion_id":x,"regla":z["regla"],"fecha_extraccion":z["fecha_extraccion"],"evidencia":z["evidencia"],"observaciones":obs,"modo":mode,"estado_proceso":z["estado"],"cantidad_fuentes":z["fuentes"],"revision":None,"revision_disponible":manual["id"] if manual else None}
             if mode=="manual":
                 if not manual: raise Blocked("No hay una revisión funcional guardada.")
                 if str(manual["extraccion_base"])!=str(x):raise Blocked("La revisión funcional se basa en una extracción distinta; conciliar antes de generar.")
@@ -467,37 +468,97 @@ def load_data(codigo, version, mode):
             d["nombre"]=complete_name(original_name,catalog.get(codigo,[]))
             d["nombre_original_presentacion"]=original_name
             resolve_actor_names(d,catalog)
-            return d,bytes(z["bpm"]),bytes(plantilla["contenido"]),{k:v for k,v in plantilla.items() if k!="contenido"}
+            return d,bytes(z["bpm"]) if z["bpm"] is not None else None,bytes(plantilla["contenido"]),{k:v for k,v in plantilla.items() if k!="contenido"}
+
+
+def pending_fields(d,bpm):
+    # No modifica los datos recuperados; las marcas son sólo de presentación.
+    p=[]
+    def add(campo,detalle):p.append({"campo":campo,"detalle":detalle})
+    if not d.get("extraccion_id") and not d.get("fuente"):
+        try:has_sources=int(d.get("cantidad_fuentes") or 0)>0
+        except (ValueError,TypeError):has_sources=False
+        add("BPMN / identidad", "Conciliar la identidad o duplicidad de las fuentes existentes y activar la extracción correcta." if has_sources else "Incorporar el BPMN actualizado y extraer el proceso.")
+        add("Diagrama del proceso","Incorporar el diagrama de la fuente activa.")
+        if has_sources:add("Correspondencia de riesgos y objetivo","Los datos del catálogo histórico no acreditan la identidad de los modelos candidatos; confirmar su correspondencia antes de emitir.")
+    elif bpm is None:add("Diagrama del proceso","Completar la copia íntegra del BPMN activo.")
+    for k,title in (("nombre","Nombre"),("dueno","Dueño"),("nivel","Nivel"),("tipo","Tipo"),("objetivo","Objetivo del proceso")):
+        if not clean(d.get(k)):add(title,"Completar el campo con información sustentada.")
+    if d.get("modo")=="fuente":
+        if not d.get("objetivo_fuente",{}).get("archivo_fuente"):add("Fuente del objetivo","Identificar o validar la ficha documental de referencia.")
+        if d.get("objetivo_fuente",{}).get("observacion"):add("Objetivo / equivalencia",clean(d["objetivo_fuente"]["observacion"]))
+    if not d.get("oei"):add("Objetivo estratégico (OEI)","Identificar el objetivo estratégico aplicable.")
+    if not d.get("entradas"):add("Elementos de entrada y proveedores","Completar o confirmar que no aplica; no se identificaron entradas iniciales en los datos utilizados.")
+    if not d.get("productos"):add("Productos y receptores","Completar productos y destinatarios sustentados.")
+    for k,actor,label in (("entradas","proveedores","Proveedor"),("productos","receptores","Receptor")):
+        for a in d.get(k,[]):
+            if not any(clean(x.get("nombre")) for x in a.get(actor,[])):add(label, "Completar relación de: "+clean(a.get("nombre")))
+    for typ,label in (("DESEMPENO","Riesgos de desempeño"),("INTEGRIDAD","Riesgos de integridad")):
+        if not any(r["tipo"]==typ for r in d.get("riesgos",[])):add(label,"Completar o confirmar que no aplica; no hay riesgos documentados de esta tipología en los datos utilizados.")
+    if not d.get("registros"):add("Registros","Completar o confirmar que no aplica; no hay registros internos identificados.")
+    return p
+def signature_table(sig):
+    # Tabla de tres columnas: encabezados intactos, espacio libre de firma,
+    # denominaciones en la fila inferior. No incorpora firmas electrónicas.
+    if len(sig.rows)!=3 or len(sig.columns)!=3:raise Blocked("Tabla de firmas institucional no reconocida.")
+    for c in sig.rows[1].cells:celltext(c,[],True)
+    for i in (0,2):
+        c=sig.cell(2,i);celltext(c,[SIGNATORY],True)
+        for p in c.paragraphs:
+            for r in p.runs:r.bold=True
+    for idx,r in enumerate(sig.rows):
+        for c in r.cells:
+            for p in c.paragraphs:p.paragraph_format.keep_with_next=(idx<len(sig.rows)-1)
+def pending_paragraphs(doc,sig,pending):
+    if not pending:return
+    from docx.text.paragraph import Paragraph
+    def add(text,bold=False):
+        node=OxmlElement("w:p");sig._tbl.addprevious(node);p=Paragraph(node,doc._body)
+        p.paragraph_format.space_before=Pt(3);p.paragraph_format.space_after=Pt(2);p.paragraph_format.keep_together=True;p.paragraph_format.keep_with_next=bold
+        r=p.add_run(text);r.bold=bold;r.font.name="Arial";r.font.size=Pt(10)
+    add("INFORMACIÓN PENDIENTE DE COMPLETAR O VALIDAR (BORRADOR)",True)
+    for x in pending:add("• "+x["campo"]+": "+x["detalle"])
+    add("Las marcas de pendiente no constituyen datos del proceso ni aprobación institucional.")
+def matrix_for_draft(rows,key,label):
+    blocks=groups(rows,key)
+    if not blocks:return [{"documentos":[PENDING+" / confirmar si aplica"],"actores":[PENDING]}]
+    return [{**b,"actores":b["actores"] or [PENDING+": "+label]} for b in blocks]
 
 def generate(d,bpm,template,template_meta):
-    if not all(clean(d.get(k)) for k in ("codigo","nombre","dueno","nivel","tipo","objetivo")): raise Blocked("Faltan datos generales u objetivo sustentado.")
-    if d["modo"]=="fuente" and not d.get("objetivo_fuente",{}).get("archivo_fuente"): raise Blocked("No hay fuente documental del objetivo.")
-    if d["modo"]=="fuente" and (d["dueno"]!=OWNER or d["tipo"]!="Misional" or [clean(x["codigo"]+": "+x["descripcion"]).rstrip(".") for x in d["oei"]]!=[OEI]):raise Blocked("Dueño, tipo u objetivo estratégico incompatibles con V42.")
-    if d["modo"]=="fuente":
-        d["oei"]=[{"codigo":"OEI.01","descripcion":OEI.split(": ",1)[1]}]
-    source=d["fuente"]; png,svg,dimensions,warnings=diagram(bpm,source["sha256"],source["modelo_id"])
-    ins=groups(d["entradas"],"proveedores");outs=groups(d["productos"],"receptores")
+    if not clean(d.get("codigo")):raise Blocked("Código de proceso no disponible.")
+    pending=pending_fields(d,bpm)
+    source=d.get("fuente");png=svg=None;dimensions=None;warnings=[]
+    if bpm is not None:
+        if not source:raise Blocked("Copia BPMN sin identidad documental.")
+        png,svg,dimensions,warnings=diagram(bpm,source["sha256"],source["modelo_id"])
+    if d["modo"]=="fuente" and d.get("oei") and [clean(x["codigo"]+": "+x["descripcion"]).rstrip(".") for x in d["oei"]]!=[OEI]:
+        pending.append({"campo":"OEI","detalle":"La vinculación registrada difiere de la regla V42; confirmar antes de emitir."})
+    ins=matrix_for_draft(d["entradas"],"proveedores","proveedor");outs=matrix_for_draft(d["productos"],"receptores","receptor")
     input_names={norm(x["nombre"]) for x in d["entradas"]};output_names={norm(x["nombre"]) for x in d["productos"]}
     regs=[];seen=set()
     for a in d["registros"]:
         n=clean(a["nombre_original"]);k=norm(n)
-        if not n or k in seen or k in input_names or k in output_names: raise Blocked("Registro duplicado o coincide con entrada/producto.")
-        if d["modo"]=="fuente" and not (a.get("objeto_id") and a.get("actividad_id") and a.get("evidencia")):raise Blocked("Registro sin evidencia de generación interna.")
+        if not n or k in seen or k in input_names or k in output_names:
+            pending.append({"campo":"Registros","detalle":"Revisar registro excluido por denominación vacía, duplicidad o coincidencia con entrada/producto: "+(n or "(sin nombre)")});continue
+        if d["modo"]=="fuente" and not (a.get("objeto_id") and a.get("actividad_id") and a.get("evidencia")):
+            pending.append({"campo":"Registros","detalle":"Acreditar generación interna de: "+n});continue
         seen.add(k);regs.append(n)
     doc=Document(io.BytesIO(template))
     if len(doc.tables)!=5 or not doc.sections[0].header.tables:raise Blocked("Estructura institucional no reconocida.")
     strip_breaks(doc)
     head=doc.sections[0].header.tables[0]
-    celltext(head.cell(1,2),[d["codigo"]+" "+d["nombre"]]);celltext(head.cell(1,4),["02"],True)
+    celltext(head.cell(1,2),[d["codigo"]+" "+(clean(d.get("nombre")) or PENDING)]);celltext(head.cell(1,4),["02"],True)
     t=doc.tables[0]
     for i,j,val in [(0,1,d["dueno"]),(0,3,d["nivel"]),(1,1,d["objetivo"]),(1,3,d["tipo"]),(2,1,"\n".join(x["codigo"]+": "+x["descripcion"] for x in d["oei"]))]:
-        celltext(t.cell(i,j),str(val).splitlines(),j==3)
+        celltext(t.cell(i,j),(clean(val) and str(val).splitlines()) or [PENDING],j==3)
     matrix_qa=write_matrix(doc.tables[1],ins,outs)
     dg=doc.tables[2];page_before(dg);cell=dg.cell(1,0);cell.text=""
     p=cell.paragraphs[0];p.alignment=WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before=Pt(0);p.paragraph_format.space_after=Pt(0)
-    w,h=dimensions;scale=min(26.3/w,12.2/h)
-    p.add_run().add_picture(io.BytesIO(png),width=Cm(w*scale),height=Cm(h*scale))
+    if png is not None:
+        w,h=dimensions;scale=min(26.3/w,12.2/h)
+        p.add_run().add_picture(io.BytesIO(png),width=Cm(w*scale),height=Cm(h*scale))
+    else:celltext(cell,[PENDING+": diagrama BPMN activo verificado"],True)
     # El alto fijo de la plantilla se reduce para dejar margen al encabezado.
     dg.rows[1].height=Cm(12.7)
     from docx.enum.table import WD_ROW_HEIGHT_RULE
@@ -508,32 +569,34 @@ def generate(d,bpm,template,template_meta):
         lines.append(title)
         selected=sorted([r for r in d["riesgos"] if r["tipo"]==typ],key=lambda r:r["numero"])
         for r in selected:lines.append(str(r["numero"])+". "+r["enunciado"])
+        if not selected:lines.append(PENDING+" / confirmar si aplica.")
     celltext(rt.cell(0,1),lines)
-    celltext(rt.cell(1,1),[str(i)+". "+n for i,n in enumerate(regs,1)])
+    reg_lines=[str(i)+". "+n for i,n in enumerate(regs,1)] or [PENDING+" / confirmar si aplica."]
+    celltext(rt.cell(1,1),reg_lines)
     # Permitir flujo de riesgos largos; conservar íntegra la tabla de firmas.
     for r in rt.rows:
         pr=r._tr.get_or_add_trPr()
         for v in list(pr):
             if v.tag==qn("w:cantSplit"):pr.remove(v)
     sig=doc.tables[4]
-    for idx,r in enumerate(sig.rows):
-        for c in r.cells:
-            for p in c.paragraphs:p.paragraph_format.keep_with_next=(idx<len(sig.rows)-1)
+    signature_table(sig)
+    pending_paragraphs(doc,sig,pending)
     # Evitar párrafo final alto que cree una página vacía.
     last=doc.paragraphs[-1]
     last.paragraph_format.space_before=Pt(0);last.paragraph_format.space_after=Pt(0);last.paragraph_format.line_spacing=Pt(1)
     for r in last.runs:r.font.size=Pt(1)
-    if d["modo"]=="manual":
-        p=doc.sections[0].footer.paragraphs[0];p.text="BORRADOR FUNCIONAL · Revisión "+str(d["revision"])+" · Pendiente de validación"
+    if d["modo"]=="manual" or pending:
+        p=doc.sections[0].footer.paragraphs[0];p.text="BORRADOR FUNCIONAL · "+(f"Revisión {d.get('revision')} · " if d["modo"]=="manual" else "")+f"{len(pending)} campos o controles pendientes · No aprobado"
         p.alignment=WD_ALIGN_PARAGRAPH.CENTER
         for r in p.runs:r.font.name="Arial";r.font.size=Pt(9)
     out=io.BytesIO();doc.save(out);word=out.getvalue()
     # Verificación estructural independiente tras guardar.
     check=Document(io.BytesIO(word))
     if len(check.tables)!=5 or check.tables[3].cell(0,1).text.split("\n")!=lines:raise Blocked("Control de integridad Word no conforme.")
-    if check.tables[3].cell(1,1).text.splitlines()!=[str(i)+". "+n for i,n in enumerate(regs,1)]:raise Blocked("Control de registros no conforme.")
+    if check.tables[3].cell(1,1).text.splitlines()!=reg_lines:raise Blocked("Control de registros no conforme.")
+    if any(check.tables[4].cell(2,i).text!=SIGNATORY for i in (0,2)) or any(c.text for c in check.tables[4].rows[1].cells):raise Blocked("Control de firmas no conforme.")
     verify_matrix(check.tables[1],ins,outs)
-    trace={**d,"plantilla":template_meta,"sha256_word":sha(word),"sha256_diagrama_png":sha(png),"sha256_diagrama_svg":sha(svg),"version_institucional":"02","generador":"V42_DB_2","fecha_generacion":datetime.now(timezone.utc).isoformat(),"diagrama":"Reconstrucción auxiliar XPDL según coordenadas del BPMN, no exportación oficial Bizagi.","observaciones_diagrama":warnings,"qa":{"estructura_word":"CONFORME","matriz_bordes_y_combinaciones":"CONFORME_XML",**matrix_qa,"riesgos_literalidad":"CONFORME_CON_DATOS_DE_MODO","hash_bpm":"CONFORME","entradas":len(input_names),"productos":len(output_names),"relaciones_entrada":sum(len(a["proveedores"]) for a in d["entradas"]),"relaciones_producto":sum(len(a["receptores"]) for a in d["productos"]),"registros":len(regs),"desempeno":sum(r["tipo"]=="DESEMPENO" for r in d["riesgos"]),"integridad":sum(r["tipo"]=="INTEGRIDAD" for r in d["riesgos"]),"revision_visual":"PENDIENTE","paginas":None,"validacion_funcional":"NO_IMPLICADA"}}
+    trace={**d,"plantilla":template_meta,"sha256_word":sha(word),"sha256_diagrama_png":sha(png) if png is not None else None,"sha256_diagrama_svg":sha(svg) if svg is not None else None,"pendientes":pending,"borrador":bool(pending or d["modo"]=="manual"),"version_institucional":"02","generador":"V42_DB_3","fecha_generacion":datetime.now(timezone.utc).isoformat(),"diagrama":"Reconstrucción auxiliar XPDL según coordenadas del BPMN, no exportación oficial Bizagi.","observaciones_diagrama":warnings,"qa":{"estructura_word":"CONFORME","matriz_bordes_y_combinaciones":"CONFORME_XML",**matrix_qa,"riesgos_literalidad":"CONFORME_CON_DATOS_DE_MODO","hash_bpm":"CONFORME" if png is not None else "PENDIENTE","firmas":"CONFORME","pendientes":len(pending),"entradas":len(input_names),"productos":len(output_names),"relaciones_entrada":sum(len(a["proveedores"]) for a in d["entradas"]),"relaciones_producto":sum(len(a["receptores"]) for a in d["productos"]),"registros":len(regs),"desempeno":sum(r["tipo"]=="DESEMPENO" for r in d["riesgos"]),"integridad":sum(r["tipo"]=="INTEGRIDAD" for r in d["riesgos"]),"revision_visual":"PENDIENTE","paginas":None,"validacion_funcional":"NO_IMPLICADA"}}
     return word,png,svg,trace
 
 class handler(BaseHTTPRequestHandler):
@@ -543,16 +606,20 @@ class handler(BaseHTTPRequestHandler):
             if mode not in ("fuente","manual") or fmt not in ("docx","zip"):raise Blocked("Modo o formato inválido.")
             d,bpm,template,meta=load_data(codigo,version,mode)
             word,png,svg,trace=generate(d,bpm,template,meta);prefix=d["codigo"]
-            stem=prefix+"_FICHA_V42"+("_BORRADOR" if mode=="manual" else "")
+            stem=prefix+"_FICHA_V42"+("_BORRADOR" if trace["borrador"] else "")
             if fmt=="zip":
                 o=io.BytesIO()
                 with zipfile.ZipFile(o,"w",zipfile.ZIP_DEFLATED) as z:
-                    z.writestr(stem+".docx",word);z.writestr(prefix+"_DIAGRAMA.svg",svg);z.writestr(prefix+"_DIAGRAMA.png",png);z.writestr(prefix+"_TRAZABILIDAD_V42.json",json.dumps(trace,ensure_ascii=False,indent=2,default=str))
+                    z.writestr(stem+".docx",word)
+                    if svg is not None:z.writestr(prefix+"_DIAGRAMA.svg",svg)
+                    if png is not None:z.writestr(prefix+"_DIAGRAMA.png",png)
+                    z.writestr(prefix+"_TRAZABILIDAD_V42.json",json.dumps(trace,ensure_ascii=False,indent=2,default=str))
+                    z.writestr("PENDIENTES_V42.json",json.dumps(trace["pendientes"],ensure_ascii=False,indent=2))
                     z.writestr("QA_CONSOLIDADO_V42.json",json.dumps(trace["qa"],ensure_ascii=False,indent=2))
                     z.writestr("QA_CONSOLIDADO_V42.md","# Control V42\n\n"+ "\n".join("- "+str(k)+": "+str(v) for k,v in trace["qa"].items())+"\n\nNo implica aprobación institucional. Revisar visualmente antes de emitir.")
                 data=o.getvalue();mime="application/zip";name=stem+".zip"
             else:data=word;mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document";name=stem+".docx"
-            self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Content-Disposition",f'attachment; filename="{name}"');self.send_header("Cache-Control","private, no-store");self.send_header("Content-Length",str(len(data)));self.send_header("X-Content-Type-Options","nosniff");self.end_headers();self.wfile.write(data)
+            self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Content-Disposition",f'attachment; filename="{name}"');self.send_header("Cache-Control","private, no-store");self.send_header("Content-Length",str(len(data)));self.send_header("X-Ficha-Pendientes",str(len(trace["pendientes"])));self.send_header("X-Ficha-Borrador","1" if trace["borrador"] else "0");self.send_header("X-Content-Type-Options","nosniff");self.end_headers();self.wfile.write(data)
         except Blocked as e:self.error_json(409,str(e))
         except Exception as e:
             logging.error("Ficha V42: %s",type(e).__name__);self.error_json(500,"No fue posible generar la ficha. Revise la configuración y las fuentes.")
