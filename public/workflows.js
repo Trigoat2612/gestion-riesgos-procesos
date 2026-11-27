@@ -20,7 +20,7 @@ export function setupWorkflows({getData,reload}){
   try{
    for(const p of jobs){if(stopped)break;const mode=manual&&p.revision_manual?'manual':'fuente';$('bulk-status').textContent='Generando '+p.codigo+' ('+(report.length+1)+'/'+jobs.length+')…';
     try{const u=new URL('/api/ficha',location.origin);u.searchParams.set('codigo',canonical(p));u.searchParams.set('version',version);u.searchParams.set('modo',mode);u.searchParams.set('formato',format);const r=await response(await fetch(u,{cache:'no-store'}));const blob=await r.blob();if(blob.size===0)throw Error('Respuesta vacía');if(totalBytes+blob.size>350*1024*1024)throw Error('Límite del lote: 350 MB. Genere en grupos menores.');
-     const code=String(p.codigo).replace(/[^a-zA-Z0-9._-]/g,'');const supplied=(r.headers.get('Content-Disposition')||'').match(/filename="([^"]+)"/)?.[1];const name=code+'__'+(supplied||('FICHA_V42.'+format)).replace(/[^a-zA-Z0-9._-]/g,'_');entries.push({name,blob});totalBytes+=blob.size;report.push({codigo:p.codigo,nombre:p.nombre,modo:mode,estado:'GENERADO',archivo:name});
+     const code=String(p.codigo).replace(/[^a-zA-Z0-9._-]/g,'');const supplied=(r.headers.get('Content-Disposition')||'').match(/filename="([^"]+)"/)?.[1];let name=(supplied||(code+'_FICHA_V42.'+format)).replace(/[^a-zA-Z0-9._-]/g,'_');if(entries.some(e=>e.name===name))name=code+'__'+name;entries.push({name,blob});totalBytes+=blob.size;report.push({codigo:p.codigo,nombre:p.nombre,modo:mode,estado:'GENERADO',archivo:name});
     }catch(e){report.push({codigo:p.codigo,nombre:p.nombre,modo:mode,estado:'ERROR',detalle:e.message});}
     progress.value=report.length;
    }

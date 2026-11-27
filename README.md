@@ -63,3 +63,5 @@ En el tablero, **Generar fichas masivas** permite seleccionar procesos, usar rev
 1. Crear una cuenta de servicio Google Cloud con Drive API habilitada. Compartir con ella en lectura la carpeta oficial de BPMN y el archivo original V40 de la carpeta del proyecto; no compartir públicamente. Configurar `DRIVE_SERVICE_ACCOUNT_JSON` como variable protegida de Vercel con su JSON de credenciales.
 2. Configurar `DATABASE_IMPORT_URL` con un rol dedicado autorizado para la función importadora y las tablas afectadas (ver `db/006_permisos_importador.sql`), y `EDITOR_PASSWORD` (mínimo 16 caracteres). No exponerlas en el frontend. Mantener `DATABASE_URL` para lectura.
 3. Redeploy. Consultar cambios y luego importar. Si faltan credenciales se informa el bloqueo. El conector Drive de ChatGPT no se hereda en Vercel. El Node local no sirve rutas Python; ejecutar en Vercel o un runtime Python compatible.
+
+El paquete V40 se verifica por hash antes de cargarlo. Las dos dependencias históricas de lectura Excel se adaptan a openpyxl con el mismo cambio aplicado al motor V42 reproducible; no se modifica el archivo original en Drive.

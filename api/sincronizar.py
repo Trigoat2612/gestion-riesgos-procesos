@@ -62,9 +62,35 @@ def download(session,id,limit):
             buf.write(chunk)
             if buf.tell()>limit:raise Invalid("Archivo supera el tamaño permitido.")
         return buf.getvalue()
+def adapt_engine_source(member,raw):
+    # Adaptación equivalente a la del motor V42 reproducible: sólo lectores
+    # Excel, sin modificar las funciones de extracción BPMN del paquete verificado.
+    if not member.endswith(("generar_piloto_estricto_v37.py","generar_lote_v21.py")):return raw
+    s=raw.decode("utf-8").replace("from artifact_tool import Blob, SpreadsheetFile","import openpyxl")
+    s=s.replace("""    wb=SpreadsheetFile.import_xlsx(Blob.load(str(file)))
+    output=[]
+    for sheet_index in range(len(wb.worksheets.items)):
+        sheet=wb.worksheets.get_item_at(sheet_index)
+        for row in sheet.get_range('A1:D220').values:
+            if len(row)>=4 and any(str(x or '').strip() for x in row):
+                output.append(tuple(str(x or '') for x in row[:4]))
+    return output""","""    wb=openpyxl.load_workbook(file,read_only=True,data_only=True)
+    output=[]
+    for sheet in wb:
+        for row in sheet.iter_rows(min_row=1,max_row=220,max_col=4,values_only=True):
+            if any(str(x or '').strip() for x in row):
+                output.append(tuple(str(x or '') for x in row))
+    wb.close()
+    return output""")
+    s=s.replace(""" wb=SpreadsheetFile.import_xlsx(Blob.load(str(path)))
+ rows=wb.worksheets.get_item('Procesos y OEI').get_range('A1:B90').values""",""" wb=openpyxl.load_workbook(path,read_only=True,data_only=True)
+ rows=list(wb['Procesos y OEI'].iter_rows(min_row=1,max_row=90,max_col=2,values_only=True))
+ wb.close()""")
+    if "SpreadsheetFile" in s or "artifact_tool" in s:raise Invalid("Adaptación del motor no reconocida.")
+    return s.encode("utf-8")
 def engine(session):
     # Se ejecuta sólo el código del paquete V40 original, fijado por SHA-256.
-    root=Path(tempfile.gettempdir())/("v42_engine_"+ENGINE_SHA[:16])
+    root=Path(tempfile.gettempdir())/("v42_engine_openpyxl_"+ENGINE_SHA[:16])
     marker=root/".ready"
     if not marker.exists():
         raw=download(session,ENGINE,30*1024*1024)
@@ -76,7 +102,7 @@ def engine(session):
                         if not member.startswith(prefix) or not member.endswith((".py",".json")):continue
                         path=Path(member)
                         if path.is_absolute() or ".." in path.parts:raise Invalid("Ruta inválida en motor.")
-                        target=root/dest/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(nested.read(member))
+                        target=root/dest/path;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(adapt_engine_source(member,nested.read(member)))
         marker.write_text(ENGINE_SHA)
     for p in (root/"v39"/"Extensiones",root/"base"/"Generador_V37"):
         if str(p) not in sys.path:sys.path.insert(0,str(p))

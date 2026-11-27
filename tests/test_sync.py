@@ -15,6 +15,9 @@ class SyncTests(unittest.TestCase):
         c=dict(a,modifiedTime="2026-11-27T01:00:00Z")
         self.assertEqual(m.plan([a],[r],{"M4.1.1"}),[])
         self.assertEqual(m.plan([b,c],[r],{"M4.1.1"}),[{"id":"B","nombre":b["name"],"codigo":"M4.9.1","estado":"PROCESO_NUEVO"},{"id":"A","nombre":c["name"],"codigo":"M4.1.1","estado":"NUEVA_VERSION"}])
+    def test_engine_adapter(self):
+        self.assertEqual(m.adapt_engine_source("Generador_V37/generar_lote_v21.py",b"from artifact_tool import Blob, SpreadsheetFile"),b"import openpyxl")
+        self.assertEqual(m.adapt_engine_source("Extensiones/extraer.py",b"code"),b"code")
     def test_auth(self):
         self.assertTrue(m.authorized("x"*16,"x"*16))
         self.assertFalse(m.authorized("x"*16,""))

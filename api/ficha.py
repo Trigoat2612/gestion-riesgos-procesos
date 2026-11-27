@@ -446,6 +446,7 @@ def load_data(codigo, version, mode):
             if sha(bytes(plantilla["contenido"]))!=plantilla["sha256"]:raise Blocked("Plantilla no íntegra.")
             revs=rows(f"SELECT {S}.v42_revision_detalle(id) AS ficha FROM {S}.v42_revision_actual WHERE codigo=%s AND version_riesgos=%s",(c,version))
             manual=revs[0]["ficha"] if revs else None
+            if mode=="fuente" and not riesgos:raise Blocked("No hay riesgos documentados en la fuente V2 para este proceso; pendiente de validación.")
             d={"codigo":codigo,"nombre":z["nombre"],"dueno":OWNER,"nivel":z["nivel_id"],"tipo":"Misional","objetivo":o.get("revisado"),"objetivo_fuente":o,"oei":oei,"entradas":entradas,"productos":productos,"registros":registros,"riesgos":riesgos,"fuente_riesgos":fuente_riesgos[0] if fuente_riesgos else None,"fuente":z["fuente"],"extraccion_id":x,"regla":z["regla"],"fecha_extraccion":z["fecha_extraccion"],"evidencia":z["evidencia"],"observaciones":obs,"modo":mode,"revision":None,"revision_disponible":manual["id"] if manual else None}
             if mode=="manual":
                 if not manual: raise Blocked("No hay una revisión funcional guardada.")
