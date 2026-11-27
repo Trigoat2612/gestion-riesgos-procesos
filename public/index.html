@@ -1,10 +1,9 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><title>Gestión de riesgos y procesos | EJE No Penal</title><link rel="stylesheet" href="/styles.css"><script src="/app.js" type="module"></script></head>
 <body>
-<header class="top"><div class="identity"><div class="mark" aria-hidden="true">PJ</div><div><strong>Gestión de riesgos y procesos</strong><small>Poder Judicial · EJE No Penal</small></div></div><div class="top-actions"><span id="connection" class="connection">Sin conexión</span><button class="secondary" id="theme" type="button" aria-label="Cambiar tema">Tema</button><button id="logout" type="button" class="secondary" hidden>Salir</button></div></header>
+<header class="top"><div class="identity"><div class="mark" aria-hidden="true">PJ</div><div><strong>Gestión de riesgos y procesos</strong><small>Poder Judicial · EJE No Penal</small></div></div><div class="top-actions"><span id="connection" class="connection">Sin conexión</span><button class="secondary" id="theme" type="button" aria-label="Cambiar tema">Tema</button></div></header>
 <main>
-<section id="login" class="auth panel"><p class="eyebrow">ACCESO RESTRINGIDO</p><h1>Tablero institucional</h1><p>Consulta los procesos, productos, registros y riesgos almacenados en la base de datos.</p><form id="login-form"><label for="token">Token de acceso</label><input id="token" type="password" required autocomplete="off" minlength="24" placeholder="Ingrese su token"><button type="submit" class="primary">Ingresar</button></form><p id="login-status" role="status" class="muted"></p></section>
-<div id="workspace" hidden>
+<div id="workspace">
 <nav class="breadcrumbs"><button id="home" type="button" class="text-button">Inicio</button><span id="crumb"></span></nav>
 <section id="dashboard">
 <div class="hero"><div><p class="eyebrow">SEGUIMIENTO EJECUTIVO</p><h1>Panorama de riesgos</h1><p class="muted">Identificación por proceso y tipología. El número de riesgos no representa su severidad.</p></div><div class="hero-actions"><label for="version">Versión de riesgos</label><select id="version"></select><button id="refresh" type="button" class="secondary">Actualizar</button></div></div>

@@ -8,11 +8,11 @@ Aplicación web de consulta institucional del EJE No Penal. Dashboard ejecutivo,
 - API Node.js con consultas parametrizadas a PostgreSQL/Neon; agregados en servidor y detalle por demanda.
 - Datos en el esquema `ejenp_riesgos_procesos`; nunca se versionan datos institucionales ni credenciales en Git.
 - Lectura de procesos, versiones, riesgos, roles, productos y fichas.
-- Autorización mediante token de servidor obligatorio, sin credenciales en el código cliente. Para uso institucional multiusuario, sustituir por SSO/RBAC antes de ampliar el acceso.
+- Acceso directo al tablero sin autenticación propia. Si los datos no deben ser públicos, restringir el acceso al despliegue mediante protección de plataforma o red institucional, incluyendo las rutas API. Las credenciales de PostgreSQL permanecen exclusivamente en el servidor.
 
 ## Configuración
 
-Requiere Node.js 22+, una base Neon con el esquema y las vistas existentes, y un usuario dedicado con permisos de lectura (ver `db/readonly.sql`). Copiar `.env.example` a `.env` y configurar `DATABASE_URL` con el usuario lector y SSL, y `APP_ACCESS_TOKEN` con una credencial aleatoria de 32 caracteres o más. No subir el archivo .env.
+Requiere Node.js 22+, una base Neon con el esquema y las vistas existentes, y un usuario dedicado con permisos de lectura (ver `db/readonly.sql`). Copiar `.env.example` a `.env` y configurar `DATABASE_URL` con el usuario lector y SSL. No subir el archivo .env.
 
 ```bash
 npm install
@@ -20,7 +20,7 @@ npm start
 npm test
 ```
 
-Abrir http://localhost:3000 e ingresar el token. Para despliegue en Vercel, importar este repositorio, configurar las dos variables de entorno protegidas y desplegar. No usar NEXT_PUBLIC_ ni VITE_ para secretos. Usar HTTPS en ambientes compartidos. El repositorio no contiene credenciales ni realiza escrituras en la base.
+Abrir http://localhost:3000 para acceder directamente al tablero. Para despliegue en Vercel, importar este repositorio, configurar `DATABASE_URL` como variable de entorno protegida y desplegar. No usar NEXT_PUBLIC_ ni VITE_ para secretos. Usar HTTPS en ambientes compartidos. El repositorio no contiene credenciales ni realiza escrituras en la base.
 
 ## Modelo y alcance documental
 
@@ -32,8 +32,8 @@ La carga inicial se realizó en Neon a partir del consolidado de riesgos V2_BPMN
 
 - GET /api/dashboard?version=...: versiones disponibles y resumen agregado.
 - GET /api/proceso?codigo=...&version=...: ficha, riesgos, roles y productos.
-- Ambas rutas exigen Authorization: Bearer <token>. Sin configuración, se bloquea el acceso.
+- Ambas rutas son de solo lectura y no exigen token. Sin protección externa, cualquier visitante del despliegue puede consultar los datos.
 
 ## Verificación
 
-`npm run check` verifica sintaxis; `npm test` valida filtros, totales, agrupaciones, CSV y autorización. La conexión real requiere las variables privadas de Neon. No se publica información institucional mediante GitHub Pages.
+`npm run check` verifica sintaxis; `npm test` valida filtros, totales, agrupaciones, CSV, validación de parámetros y comportamiento HTTP. La conexión real requiere las variables privadas de Neon. No se publica información institucional mediante GitHub Pages.

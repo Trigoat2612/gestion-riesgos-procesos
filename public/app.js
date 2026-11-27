@@ -1,6 +1,6 @@
 import {filterProcesses,totals,families,total,countFor,csvCell} from './model.js';
 const $=id=>document.getElementById(id);
-const state={token:'',data:null,rows:[],version:null,page:1,size:12,detail:null,tab:'general',riskFilter:'',request:0};
+const state={data:null,rows:[],version:null,page:1,size:12,detail:null,tab:'general',riskFilter:'',request:0};
 const el=(tag,text='',cls='')=>{const n=document.createElement(tag);if(text!==null)n.textContent=text;if(cls)n.className=cls;return n;};
 const append=(p,...children)=>{for(const c of children)if(c)p.append(c);return p;};
 function reset(n){n.replaceChildren();return n;}
@@ -9,7 +9,7 @@ function tag(t,cls=''){return el('span',t,'tag '+cls);}
 function label(v){return v||'No documentado';}
 function safeLink(url,text){try{const u=new URL(url);if(u.protocol!=='https:')return el('span',text);const a=el('a',text);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a;}catch{return el('span',text);}}
 function errorText(e){return e.message||'No fue posible cargar la información.';}
-async function api(path,params={}){const u=new URL(path,location.origin);for(const [k,v] of Object.entries(params))if(v!==null&&v!==undefined)u.searchParams.set(k,v);const res=await fetch(u,{headers:{Authorization:'Bearer '+state.token},cache:'no-store'});const data=await res.json().catch(()=>({}));if(!res.ok){if(res.status===401){logout();}throw new Error(data.error||'Error '+res.status);}return data;}
+async function api(path,params={}){const u=new URL(path,location.origin);for(const [k,v] of Object.entries(params))if(v!==null&&v!==undefined)u.searchParams.set(k,v);const res=await fetch(u,{cache:'no-store'});const data=await res.json().catch(()=>({}));if(!res.ok){throw new Error(data.error||'Error '+res.status);}return data;}
 function bar(d,i,denom=d+i){const b=el('div',null,'bar');b.setAttribute('aria-label',d+' desempeño, '+i+' integridad');const a=el('span',null,'d-fill'),c=el('span',null,'i-fill');a.style.width=(denom?100*d/denom:0)+'%';c.style.width=(denom?100*i/denom:0)+'%';return append(b,a,c);}
 function metric(title,value,sub,cls=''){return append(el('article',null,'panel metric '+cls),el('small',title),el('div',number(value),'num'),el('small',sub));}
 function opt(select,values,all){const prev=select.value;reset(select).append(new Option(all,''),...values.map(v=>new Option(v,v)));if(values.includes(prev))select.value=prev;}
@@ -35,7 +35,6 @@ async function load(version){
  const n=++state.request;$('global-status').textContent='Consultando Neon…';$('refresh').disabled=true;
  try{const data=await api('/api/dashboard',{version});if(n!==state.request)return;state.data=data;state.version=data.version;const sel=reset($('version'));for(const v of data.versiones)sel.append(new Option(v.version,v.version));sel.value=state.version||'';opt($('specialty'),[...new Set(data.procesos.map(p=>p.especialidad).filter(Boolean))].sort(),'Todas');opt($('level'),[...new Set(data.procesos.map(p=>p.nivel).filter(Boolean))].sort(),'Todos');state.page=1;render();$('connection').textContent='Neon · conectado';$('global-status').textContent='Consulta: '+new Date(data.consultado).toLocaleString('es-PE',{timeZone:'America/Lima'})+' (Lima)';}finally{if(n===state.request)$('refresh').disabled=false;}
 }
-function logout(){++state.request;state.token='';state.data=null;state.detail=null;state.rows=[];reset($('processes'));reset($('detail-content'));$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('token').value='';$('connection').textContent='Sin conexión';}
 function home(){++state.request;$('dashboard').hidden=false;$('detail').hidden=true;$('crumb').textContent=' / Tablero';$('global-status').textContent='';}
 function panel(title,...children){return append(el('section',null,'panel'),el('h2',title),...children);}
 function list(items){if(!items?.length)return el('p','No documentado en la fuente.','muted');const l=el('ul');for(const v of items)l.append(el('li',v));return l;}
@@ -63,10 +62,12 @@ function renderDetail(){
  const source=panel('Trazabilidad documental',append(el('div',null,'source-row'),el('h3','Archivo fuente de la ficha'),safeLink(p.ficha_url,label(p.archivo))),append(el('div',null,'source-row'),el('h3','Diagrama Bizagi original'),safeLink(p.bpm_url,label(p.bpm_nombre))),append(el('div',null,'source-row'),el('h3','Ruta de modelos'),safeLink(p.carpeta_bpm_url,'Carpeta de modelos Bizagi')),append(el('div',null,'source-row'),el('h3','Documento fuente de riesgos'),el('p',label(p.archivo_riesgos)),el('p','Versión '+label(p.version_riesgos)+' · '+label(p.estado_fuente))),el('p',label(p.observacion),'muted'));source.classList.add('wide');grid.append(source);
 }
 async function openDetail(code){const n=++state.request;state.tab='general';state.riskFilter='';state.detail=null;$('dashboard').hidden=true;$('detail').hidden=false;$('crumb').textContent=' / '+code;reset($('detail-content')).append(el('p','Cargando ficha…','muted'));try{const p=await api('/api/proceso',{codigo:code,version:state.version});if(n!==state.request)return;state.detail=p;renderDetail();window.scrollTo({top:0,behavior:'smooth'});}catch(e){if(n===state.request)reset($('detail-content')).append(el('p',errorText(e),'notice'));}}
-$('login-form').addEventListener('submit',async e=>{e.preventDefault();state.token=$('token').value;$('login-status').textContent='Verificando acceso…';try{await load();$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('token').value='';home();$('login-status').textContent='';}catch(e){$('login-status').textContent=errorText(e);}});
-$('logout').addEventListener('click',logout);$('home').addEventListener('click',home);$('version').addEventListener('change',()=>load($('version').value).catch(e=>$('global-status').textContent=errorText(e)));$('refresh').addEventListener('click',()=>load(state.version).catch(e=>$('global-status').textContent=errorText(e)));
+$('home').addEventListener('click',home);$('version').addEventListener('change',()=>load($('version').value).catch(e=>$('global-status').textContent=errorText(e)));$('refresh').addEventListener('click',()=>load(state.version).catch(e=>$('global-status').textContent=errorText(e)));
 for(const k of ['search','specialty','level','risk-type','sort'])$(k).addEventListener(k==='search'?'input':'change',()=>{state.page=1;render();});
 $('prev').addEventListener('click',()=>{state.page--;render()});$('next').addEventListener('click',()=>{state.page++;render()});
 $('export').addEventListener('click',()=>{const columns=[['codigo','Código'],['nombre','Proceso'],['especialidad','Especialidad'],['nivel','Nivel'],['dueno','Dueño'],['desempeno','Desempeño'],['integridad','Integridad'],['version_ficha','Versión ficha']];const csv=[columns.map(c=>csvCell(c[1])).join(';'),...state.rows.map(r=>columns.map(c=>csvCell(r[c[0]])).join(';'))].join('\r\n');const url=URL.createObjectURL(new Blob(['\uFEFF',csv],{type:'text/csv;charset=utf-8'}));const a=el('a');a.href=url;a.download='riesgos-procesos-'+(state.version||'consulta')+'.csv';a.click();URL.revokeObjectURL(url);});
 const root=document.documentElement;try{root.dataset.theme=localStorage.getItem('riesgos-theme')||'light';}catch{root.dataset.theme='light';}
 $('theme').addEventListener('click',()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark';try{localStorage.setItem('riesgos-theme',root.dataset.theme);}catch{}});
+
+home();
+load().catch(e=>{$('global-status').textContent=errorText(e);$('connection').textContent='Sin conexión';});
