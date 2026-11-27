@@ -51,7 +51,77 @@ def actor_title(value):
             return w.upper()
         return w[:1].upper() + w[1:].lower()
     return re.sub(r"M\.?\d+(?:\.\d+)*|PO(?:\.\d+)+|[^\W\d_]+(?:\d[\w.]*)?|\d+(?:\.\d+)*", word, str(value), flags=re.UNICODE | re.IGNORECASE)
+PROCESS_PREFIX = re.compile(r"^(M\.?0*4(?:\.\d+)+)(?=\s|$)\s*", re.I)
+# Expansiones documentadas en las denominaciones del BPMN, archivo y matriz M4.
+# No asignan equivalencias ni sustituyen una finalidad por otra.
+PROCESS_ABBREVIATIONS = (
+    (r"\bS\.\s*SUPE(?:RIOR)?\.?(?=\s|$)", "SALA SUPERIOR"),
+    (r"\bSALA\s+SUPER\.?(?=\s|$)", "SALA SUPERIOR"),
+    (r"\bSALA\s+S$", "SALA SUPERIOR"),
+    (r"\bY\s+SS$", "Y SALA SUPERIOR"),
+    (r"\bESP(?:EC)?\.?\s*(?=LAB(?:ORAL)?\b)", "ESPECIALIDAD "),
+    (r"\bLAB\.?(?=\s|$)", "LABORAL"),
+    (r"\bESPECIALIDAD\s+LABOR$", "ESPECIALIDAD LABORAL"),
+    (r"\bJUZG?\.?(?=\s|$)", "JUZGADO"),
+    (r"\bRECEPC\.(?=\s|$)", "RECEPCIÓN"),
+    (r"\bDISTR(?:I|IB)?\.\s*", "DISTRIBUCIÓN "),
+    (r"\bAUD\.\s*", "AUDIENCIA "),
+    (r"\bACT\.\s*(?=PROBATORIA\b)", "ACTUACIÓN "),
+    (r"\bANUL\.\s*", "ANULACIÓN "),
+    (r"\bARB\.\s*", "ARBITRALES "),
+    (r"\bLABRORAL\b", "LABORAL"),
+    (r"\bLETRADADO\b", "LETRADO"),
+)
+def expand_process_name(value):
+    name=clean(value)
+    for pattern,full in PROCESS_ABBREVIATIONS:
+        name=re.sub(pattern,full,name,flags=re.I)
+    return clean(name)
+def process_key(value):
+    m=PROCESS_PREFIX.match(clean(value))
+    if m: return code(m.group(1))
+    try:return code(value)
+    except Blocked:return None
+def without_process_code(value):
+    return PROCESS_PREFIX.sub("",clean(value),count=1)
+def comparable_name(value):
+    s=unicodedata.normalize("NFD",expand_process_name(without_process_code(value)).casefold())
+    return clean("".join(ch for ch in s if not unicodedata.combining(ch)))
+def complete_name(value,candidates):
+    original=without_process_code(value)
+    expanded=expand_process_name(original)
+    # Coincidencia del contenido expandido, no sólo del código. Un código
+    # reutilizado no autoriza cambiar el alcance del participante.
+    for candidate in candidates:
+        candidate=without_process_code(re.sub(r"\.bpm$","",clean(candidate),flags=re.I))
+        if candidate and comparable_name(candidate)==comparable_name(expanded):
+            return expand_process_name(candidate)
+    return expanded
+def resolve_actor_names(d,catalog):
+    changes=[]
+    for rows,key in ((d["entradas"],"proveedores"),(d["productos"],"receptores")):
+        for r in rows:
+            for p in r.get(key,[]):
+                original=clean(p.get("nombre"))
+                declared=process_key(p.get("codigo"))
+                embedded=process_key(PROCESS_PREFIX.match(original).group(1)) if PROCESS_PREFIX.match(original) else None
+                if declared and embedded and declared!=embedded:
+                    changes.append({"columna":key,"original":original,"estado":"CODIGO_CONTRADICTORIO"})
+                    continue
+                c=declared or embedded
+                if not c:continue
+                name=complete_name(original,catalog.get(c,[]))
+                if not name:
+                    changes.append({"columna":key,"original":original,"codigo":c,"estado":"NOMBRE_PENDIENTE"})
+                    continue
+                p["nombre_presentacion"]=name
+                p["codigo_presentacion"]=c
+                changes.append({"columna":key,"original":original,"codigo":c,"nombre_presentacion":name,"estado":"COINCIDENCIA_DOCUMENTAL" if any(comparable_name(re.sub(r"\.bpm$","",clean(v),flags=re.I))==comparable_name(name) for v in catalog.get(c,[])) else "EXPANSION_TEXTUAL_SIN_REASIGNAR_IDENTIDAD"})
+    d["normalizacion_nombres_procesos"]=changes
+
 def actor_text(p):
+    if p.get("nombre_presentacion") and p.get("codigo_presentacion"):
+        return p["codigo_presentacion"]+" "+actor_title(p["nombre_presentacion"])
     name, c = clean(p.get("nombre")), clean(p.get("codigo"))
     # El código y la identidad de agrupación se mantienen independientes del estilo.
     if c and name.casefold().startswith(c.casefold()):
@@ -69,7 +139,7 @@ def groups(rows, key):
             if a:
                 original, c = clean(p.get("nombre")), clean(p.get("codigo"))
                 identity = original if not c or original.casefold().startswith(c.casefold()) else c+" "+original
-                g["actores"].setdefault(identity.casefold(), a)
+                g["actores"].setdefault((p.get("codigo_presentacion","")+" "+comparable_name(p["nombre_presentacion"])).strip() if p.get("nombre_presentacion") else identity.casefold(), a)
     blocks = {}
     for g in docs.values():
         signature = tuple(sorted(g["actores"]))
@@ -282,6 +352,20 @@ def load_data(codigo, version, mode):
                 if str(manual["extraccion_base"])!=str(x):raise Blocked("La revisión funcional se basa en una extracción distinta; conciliar antes de generar.")
                 def items(k):return [a for a in manual["elementos"] if a["clase"]==k]
                 d.update(codigo=code(manual["codigo_visible"]),nombre=manual["nombre"],dueno=manual["dueno"],nivel=manual["nivel"],tipo=manual["tipo"],objetivo=manual["objetivo_revisado"],objetivo_fuente={"original":manual["objetivo_original"],"revisado":manual["objetivo_revisado"],"po_equivalente":manual["po_equivalente"],"archivo_fuente":manual["objetivo_fuente"],"fuente_url":manual["objetivo_url"]},oei=[{"codigo":a["codigo_ref"],"descripcion":a["nombre"]} for a in items("OEI")],entradas=[{"nombre":a["nombre"],"proveedores":a["participantes"]} for a in items("ENTRADA")],productos=[{"nombre":a["nombre"],"receptores":a["participantes"]} for a in items("PRODUCTO")],registros=[{"nombre_original":a["nombre"],"detalle":a["detalle"]} for a in items("REGISTRO")],riesgos=[r for r in manual["riesgos"] if r["estado"]!="DESCARTADO"],revision=manual["id"],revision_funcional=manual)
+            catalog={}
+            for item in rows(f"""SELECT z.codigo_normalizado,z.nombre,z.nombre_historico,f.archivo
+                  FROM {S}.v42_resumen z LEFT JOIN {S}.v42_extraccion x ON x.id=z.extraccion_activa
+                  LEFT JOIN {S}.v42_fuente_bpm f ON f.id=x.fuente_id""",()):
+                k=item["codigo_normalizado"]
+                catalog.setdefault(k,[]).extend(v for v in (item["archivo"],item["nombre"],item["nombre_historico"]) if v)
+            # También están documentados participantes ajenos al universo de 40.
+            for item in rows(f"SELECT DISTINCT codigo_externo,nombre FROM {S}.v42_participante WHERE codigo_externo IS NOT NULL",()):
+                k=process_key(item["codigo_externo"])
+                if k: catalog.setdefault(k,[]).append(item["nombre"])
+            original_name=d["nombre"]
+            d["nombre"]=complete_name(original_name,catalog.get(codigo,[]))
+            d["nombre_original_presentacion"]=original_name
+            resolve_actor_names(d,catalog)
             return d,bytes(z["bpm"]),bytes(plantilla["contenido"]),{k:v for k,v in plantilla.items() if k!="contenido"}
 
 def generate(d,bpm,template,template_meta):

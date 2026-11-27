@@ -17,6 +17,14 @@ class TestFicha(unittest.TestCase):
         self.assertEqual(m.actor_text({"codigo":"M4.1.1","nombre":"M4.1.1 RECEPCIÓN DEL EXPEDIENTE"}),"M4.1.1 Recepción del Expediente")
         self.assertEqual(m.actor_title("PODER JUDICIAL DEL PERÚ (PJ)"),"Poder Judicial del Perú (PJ)")
         self.assertEqual(m.groups([{"nombre":"AUTO EMITIDO","receptores":[{"nombre":"SALA SUPERIOR"}]}],"receptores")[0],{"documentos":["AUTO EMITIDO"],"actores":["Sala Superior"]})
+    def test_full_process_names(self):
+        catalog={"M4.6.2.1":["M4.6.2.1 NOTIFICACIÓN ELECTRÓNICA DE RESOLUCIÓN EN LA ESPECIALIDAD LABORAL EN JUZGADO Y SALA SUPERIOR.bpm"],"M4.2.6.4":["REALIZACIÓN DE AUDIENCIA DE VISTA DE ANULACIÓN DE LAUDOS ARBITRALES DE LA ESPECIALIDAD LABORAL"]}
+        d={"entradas":[{"nombre":"Expediente","proveedores":[{"codigo":"M4.6.2.1","nombre":"M.4.6.2.1 NOTIFICACIÓN ELECTRÓNICA DE RESOLUCIÓN EN LA ESP. LABORAL EN JUZG. Y S.SUPERIOR"},{"codigo":"M4.6.2.1","nombre":"M4.6.2.1 NOTIFICACIÓN ELECTRÓNICA DE RESOLUCIÓN EN LA ESPECIALIDAD LABORAL EN JUZGADO Y SALA SUPERIOR"}]}],"productos":[{"nombre":"Auto","receptores":[{"codigo":"M4.2.6.4","nombre":"M4.2.6.4 REALIZACIÓN DE AUD. DE ACT. PROBATORIA DE ANUL. DE LAUDOS ARB. DE LA ESP. LABORAL"}]}]}
+        m.resolve_actor_names(d,catalog)
+        self.assertEqual(m.groups(d["entradas"],"proveedores")[0]["actores"],["M4.6.2.1 Notificación Electrónica de Resolución en la Especialidad Laboral en Juzgado y Sala Superior"])
+        self.assertEqual(m.groups(d["productos"],"receptores")[0]["actores"],["M4.2.6.4 Realización de Audiencia de Actuación Probatoria de Anulación de Laudos Arbitrales de la Especialidad Laboral"])
+        self.assertEqual(m.complete_name("REALIZACIÓN DE AUDIENCIA ÚNICA EN EL PROCESO ÚNICO DE EJECUCIÓN DE LA ESPECIALIDAD LABOR",[]),"REALIZACIÓN DE AUDIENCIA ÚNICA EN EL PROCESO ÚNICO DE EJECUCIÓN DE LA ESPECIALIDAD LABORAL")
+        self.assertEqual(m.expand_process_name("RECEPC. Y DISTRIB.DE EXPEDIENTE JUDICIAL DE LA ESPEC LABORAL EN JUZGADO Y SALA SUPER."),"RECEPCIÓN Y DISTRIBUCIÓN DE EXPEDIENTE JUDICIAL DE LA ESPECIALIDAD LABORAL EN JUZGADO Y SALA SUPERIOR")
     def test_code(self):
         self.assertEqual(m.code("M.04.02.01.01"),"M4.2.1.1")
         with self.assertRaises(m.Blocked):m.code("../")

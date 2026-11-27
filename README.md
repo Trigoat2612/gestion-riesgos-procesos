@@ -48,3 +48,6 @@ En cada proceso con extracción activa: **Generar ficha Word**, **Descargar Word
 
 ### Regla de presentación de proveedores y receptores (V42)
 En la generación de Word, aplicar inicial mayúscula y resto minúscula a cada palabra del nombre de proveedor y receptor. Mantener artículos, preposiciones y conjunciones en minúscula (el, la, los, las, de, del, al, y, o, en, entre otros). Conservar los códigos de proceso y las siglas reconocidas. No alterar los elementos de entrada, productos, riesgos, registros, trazabilidad original ni datos persistidos. La agrupación continúa basada en el conjunto completo de actores de origen, no en el texto formateado.
+
+### Denominaciones completas de procesos
+El encabezado y las columnas de proveedores/receptores utilizan denominaciones completas. Se consultan por código las denominaciones originales, históricas y archivos BPMN de Neon, además de los participantes documentados. La coincidencia textual tras expandir abreviaturas documentadas permite recuperar nombres completos sin cambiar el alcance. Si un código se reutilizó con otra finalidad, se conserva el nombre observado, expandido sin reasignar la identidad. El JSON registra el nombre original y el resultado de presentación; no se modifica el BPMN ni los datos persistidos. Se mantiene la capitalización institucional de proveedores y receptores.
