@@ -159,6 +159,106 @@ def celltext(cell, lines, center=False):
         run=p.add_run(str(line)); run.font.name="Arial"; run.font.size=Pt(11)
         run.bold=False; run.italic=False
 
+def matrix_plan(blocks):
+    # Una fila física por actor; sin actor se reserva una única fila vacía.
+    plan=[]; offset=0
+    for block in blocks:
+        actors=block["actores"] or [""]
+        documents=block["documentos"]
+        span=len(actors)
+        plan.append({"inicio":offset,"fin":offset+span-1,"actores":actors,"documentos":documents})
+        offset+=span
+    return plan,offset
+
+def border_cell(tc,edge,value):
+    pr=tc.get_or_add_tcPr()
+    borders=pr.find(qn("w:tcBorders"))
+    if borders is None:
+        borders=OxmlElement("w:tcBorders");pr.append(borders)
+    el=borders.find(qn("w:"+edge))
+    if el is None:
+        el=OxmlElement("w:"+edge);borders.append(el)
+    el.set(qn("w:val"),value)
+    if value=="single":
+        el.set(qn("w:sz"),"4");el.set(qn("w:color"),"auto")
+
+def write_matrix(matrix,ins,outs):
+    left,nl=matrix_plan(ins);right,nr=matrix_plan(outs)
+    n=max(1,nl,nr)
+    prototype=deepcopy(matrix.rows[1]._tr)
+    for tr in list(matrix._tbl.tr_lst)[1:]:matrix._tbl.remove(tr)
+    h=matrix.rows[0]._tr.get_or_add_trPr()
+    if h.find(qn("w:tblHeader")) is None:h.append(OxmlElement("w:tblHeader"))
+    for _ in range(n):
+        matrix._tbl.append(deepcopy(prototype));row=matrix.rows[-1]
+        pr=row._tr.get_or_add_trPr()
+        for child in list(pr):
+            if child.tag in (qn("w:trHeight"),qn("w:tblHeader"),qn("w:cantSplit")):pr.remove(child)
+        pr.append(OxmlElement("w:cantSplit"))
+        for cell in row.cells:
+            celltext(cell,[])
+            for edge in ("top","bottom"):border_cell(cell._tc,edge,"single")
+    for blocks,count,actor_col,doc_col in ((left,nl,0,1),(right,nr,3,2)):
+        for b in blocks:
+            start,end=b["inicio"]+1,b["fin"]+1
+            for row,actor in enumerate(b["actores"],start):
+                celltext(matrix.cell(row,actor_col),[actor] if actor else [])
+            dest=matrix.cell(start,doc_col)
+            if end>start:dest=dest.merge(matrix.cell(end,doc_col))
+            names=b["documentos"]
+            celltext(dest,["- "+x for x in names] if len(names)>1 else names)
+            for row in range(start,end+1):
+                tc=matrix.rows[row]._tr.tc_lst[doc_col]
+                border_cell(tc,"top","single" if row==start else "nil")
+                border_cell(tc,"bottom","single" if row==end else "nil")
+        if count<n:
+            for col in (actor_col,doc_col):
+                start=count+1
+                dest=matrix.cell(start,col)
+                if n>start:dest=dest.merge(matrix.cell(n,col))
+                celltext(dest,[])
+                for row in range(start,n+1):
+                    tc=matrix.rows[row]._tr.tc_lst[col]
+                    border_cell(tc,"top","single" if row==start else "nil")
+                    border_cell(tc,"bottom","single" if row==n else "nil")
+    return {"filas":n,"proveedores_celdas":sum(len(b["actores"] or []) for b in ins),"receptores_celdas":sum(len(b["actores"] or []) for b in outs),"bloques_entrada":len(ins),"bloques_producto":len(outs)}
+
+def verify_matrix(matrix,ins,outs):
+    # Leer XML físico, no row.cells (que devuelve el ancla de una combinación).
+    left,nl=matrix_plan(ins);right,nr=matrix_plan(outs);n=max(1,nl,nr)
+    rows=matrix._tbl.tr_lst
+    if len(rows)!=n+1 or any(len(r.tc_lst)!=4 for r in rows):
+        raise Blocked("Matriz: número de filas o columnas no conforme.")
+    def content(tc):
+        return ["".join(p.xpath(".//w:t/text()")) for p in tc.xpath("./w:p") if p.xpath(".//w:t")]
+    def mergeval(tc):
+        m=tc.tcPr.find(qn("w:vMerge"))
+        return None if m is None else m.get(qn("w:val"),"continue")
+    def border(tc,edge):
+        el=tc.tcPr.find(qn("w:tcBorders"))
+        e=None if el is None else el.find(qn("w:"+edge))
+        return None if e is None else e.get(qn("w:val"))
+    for blocks,count,ac,dc in ((left,nl,0,1),(right,nr,3,2)):
+        for b in blocks:
+            start,end=b["inicio"]+1,b["fin"]+1
+            names=b["documentos"];expected=["- "+x for x in names] if len(names)>1 else names
+            for i,actor in enumerate(b["actores"],start):
+                actor_tc,doc_tc=rows[i].tc_lst[ac],rows[i].tc_lst[dc]
+                if content(actor_tc)!=([actor] if actor else []) or mergeval(actor_tc) is not None or any(border(actor_tc,e)!="single" for e in ("top","bottom")):
+                    raise Blocked("Matriz: proveedor/receptor sin celda individual.")
+                if content(doc_tc)!=(expected if i==start else []):
+                    raise Blocked("Matriz: documento duplicado o perdido.")
+                expected_merge=None if start==end else ("restart" if i==start else "continue")
+                if mergeval(doc_tc)!=expected_merge or border(doc_tc,"top")!=("single" if i==start else "nil") or border(doc_tc,"bottom")!=("single" if i==end else "nil"):
+                    raise Blocked("Matriz: combinación vertical o borde no conforme.")
+        for i in range(count+1,n+1):
+            for col in (ac,dc):
+                tc=rows[i].tc_lst[col]
+                expected_merge=None if count+1==n else ("restart" if i==count+1 else "continue")
+                if content(tc) or mergeval(tc)!=expected_merge:raise Blocked("Matriz: relleno de mitad independiente no conforme.")
+                if border(tc,"top")!=("single" if i==count+1 else "nil") or border(tc,"bottom")!=("single" if i==n else "nil"):raise Blocked("Matriz: borde de relleno no conforme.")
+    if matrix._tbl.xpath(".//w:tc/w:tbl"):raise Blocked("Matriz: tabla anidada.")
+
 def strip_breaks(doc):
     # La plantilla contiene separadores de ejemplo: sustituir por saltos controlados.
     for p in list(doc.element.body):
@@ -391,17 +491,7 @@ def generate(d,bpm,template,template_meta):
     t=doc.tables[0]
     for i,j,val in [(0,1,d["dueno"]),(0,3,d["nivel"]),(1,1,d["objetivo"]),(1,3,d["tipo"]),(2,1,"\n".join(x["codigo"]+": "+x["descripcion"] for x in d["oei"]))]:
         celltext(t.cell(i,j),str(val).splitlines(),j==3)
-    matrix=doc.tables[1]; prototype=deepcopy(matrix.rows[1]._tr)
-    for tr in list(matrix._tbl.tr_lst)[1:]:matrix._tbl.remove(tr)
-    h=matrix.rows[0]._tr.get_or_add_trPr();flag=OxmlElement("w:tblHeader");h.append(flag)
-    for i in range(max(1,len(ins),len(outs))):
-        matrix._tbl.append(deepcopy(prototype));row=matrix.rows[-1]
-        # Ninguna fusión entre lados. Bloques con conjunto idéntico de actores.
-        for side,blocks in [(0,ins),(2,outs)]:
-            b=blocks[i] if i<len(blocks) else {"actores":[],"documentos":[]}
-            names=b["documentos"]; names=["- "+n for n in names] if len(names)>1 else names
-            if side==0:celltext(row.cells[0],b["actores"]);celltext(row.cells[1],names)
-            else:celltext(row.cells[2],names);celltext(row.cells[3],b["actores"])
+    matrix_qa=write_matrix(doc.tables[1],ins,outs)
     dg=doc.tables[2];page_before(dg);cell=dg.cell(1,0);cell.text=""
     p=cell.paragraphs[0];p.alignment=WD_ALIGN_PARAGRAPH.CENTER
     p.paragraph_format.space_before=Pt(0);p.paragraph_format.space_after=Pt(0)
@@ -441,7 +531,8 @@ def generate(d,bpm,template,template_meta):
     check=Document(io.BytesIO(word))
     if len(check.tables)!=5 or check.tables[3].cell(0,1).text.split("\n")!=lines:raise Blocked("Control de integridad Word no conforme.")
     if check.tables[3].cell(1,1).text.splitlines()!=[str(i)+". "+n for i,n in enumerate(regs,1)]:raise Blocked("Control de registros no conforme.")
-    trace={**d,"plantilla":template_meta,"sha256_word":sha(word),"sha256_diagrama_png":sha(png),"sha256_diagrama_svg":sha(svg),"version_institucional":"02","generador":"V42_DB_1","fecha_generacion":datetime.now(timezone.utc).isoformat(),"diagrama":"Reconstrucción auxiliar XPDL según coordenadas del BPMN, no exportación oficial Bizagi.","observaciones_diagrama":warnings,"qa":{"estructura_word":"CONFORME","riesgos_literalidad":"CONFORME_CON_DATOS_DE_MODO","hash_bpm":"CONFORME","entradas":len(input_names),"productos":len(output_names),"relaciones_entrada":sum(len(a["proveedores"]) for a in d["entradas"]),"relaciones_producto":sum(len(a["receptores"]) for a in d["productos"]),"registros":len(regs),"desempeno":sum(r["tipo"]=="DESEMPENO" for r in d["riesgos"]),"integridad":sum(r["tipo"]=="INTEGRIDAD" for r in d["riesgos"]),"revision_visual":"PENDIENTE","paginas":None,"validacion_funcional":"NO_IMPLICADA"}}
+    verify_matrix(check.tables[1],ins,outs)
+    trace={**d,"plantilla":template_meta,"sha256_word":sha(word),"sha256_diagrama_png":sha(png),"sha256_diagrama_svg":sha(svg),"version_institucional":"02","generador":"V42_DB_2","fecha_generacion":datetime.now(timezone.utc).isoformat(),"diagrama":"Reconstrucción auxiliar XPDL según coordenadas del BPMN, no exportación oficial Bizagi.","observaciones_diagrama":warnings,"qa":{"estructura_word":"CONFORME","matriz_bordes_y_combinaciones":"CONFORME_XML",**matrix_qa,"riesgos_literalidad":"CONFORME_CON_DATOS_DE_MODO","hash_bpm":"CONFORME","entradas":len(input_names),"productos":len(output_names),"relaciones_entrada":sum(len(a["proveedores"]) for a in d["entradas"]),"relaciones_producto":sum(len(a["receptores"]) for a in d["productos"]),"registros":len(regs),"desempeno":sum(r["tipo"]=="DESEMPENO" for r in d["riesgos"]),"integridad":sum(r["tipo"]=="INTEGRIDAD" for r in d["riesgos"]),"revision_visual":"PENDIENTE","paginas":None,"validacion_funcional":"NO_IMPLICADA"}}
     return word,png,svg,trace
 
 class handler(BaseHTTPRequestHandler):

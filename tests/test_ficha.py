@@ -28,6 +28,24 @@ class TestFicha(unittest.TestCase):
     def test_code(self):
         self.assertEqual(m.code("M.04.02.01.01"),"M4.2.1.1")
         with self.assertRaises(m.Blocked):m.code("../")
+    def test_matrix_independent_cells(self):
+        doc=Document();table=doc.add_table(rows=2,cols=4);table.style="Table Grid"
+        ins=[{"documentos":["Entrada A"],"actores":["Proveedor 1","Proveedor 2","Proveedor 3"]},{"documentos":["Entrada B"],"actores":["Proveedor 4"]}]
+        outs=[{"documentos":["Producto 1","Producto 2"],"actores":["Receptor 1","Receptor 2"]}]
+        qa=m.write_matrix(table,ins,outs)
+        self.assertEqual(qa["filas"],4)
+        stream=io.BytesIO();doc.save(stream);result=Document(io.BytesIO(stream.getvalue())).tables[0]
+        m.verify_matrix(result,ins,outs)
+        self.assertEqual(result.cell(1,1).text,"Entrada A")
+        self.assertEqual(result.cell(3,1).text,"Entrada A")
+        self.assertEqual(result.cell(2,2).text,"- Producto 1\n- Producto 2")
+        self.assertEqual(result.cell(3,3).text,"")
+        self.assertEqual(qa["proveedores_celdas"],4)
+        self.assertEqual(qa["receptores_celdas"],2)
+    def test_matrix_empty_side_and_missing_actor(self):
+        for ins,outs in [([], [{"documentos":["Producto"],"actores":["R1","R2"]}]),([{"documentos":["Entrada"],"actores":[]}],[]),([],[])]:
+            table=Document().add_table(rows=2,cols=4)
+            m.write_matrix(table,ins,outs);m.verify_matrix(table,ins,outs)
     def test_generation(self):
         xml=b'<Package Id="model"><WorkflowProcess Id="proc"><Activities><Activity Id="a" Name="Actividad"><NodeGraphicsInfos><NodeGraphicsInfo Width="100" Height="60"><Coordinates XCoordinate="30" YCoordinate="30"/></NodeGraphicsInfo></NodeGraphicsInfos></Activity></Activities></WorkflowProcess></Package>'
         inner=io.BytesIO()
